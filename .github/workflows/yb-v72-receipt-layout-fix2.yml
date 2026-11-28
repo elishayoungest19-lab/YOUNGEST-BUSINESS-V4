@@ -1,0 +1,422 @@
+name: YOUNGEST'S BUSINESS V72 FIX2 - OFFICIAL RECEIPT
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - main
+    paths:
+      - 'YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-FIX2-SOURCE.zip'
+      - '.github/workflows/yb-v72-receipt-layout-fix2.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yb-v72-receipt-layout-fix2
+  cancel-in-progress: false
+
+env:
+  SOURCE_ZIP: YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-FIX2-SOURCE.zip
+  FIREBASE_PROJECT: youngestsbusiness
+
+jobs:
+
+  # ==========================================
+  # JOB 1 : ANDROID APK
+  # ==========================================
+
+  build-android:
+    name: Build signed Android V72 FIX2 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # --------------------------------------
+      # EXTRACT AND VALIDATE SOURCE
+      # --------------------------------------
+
+      - name: Extract and validate V72 FIX2 source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_PATH="$GITHUB_WORKSPACE/$SOURCE_ZIP"
+
+          if [ ! -s "$ZIP_PATH" ]; then
+            echo "::error::V72 FIX2 source ZIP not found."
+            echo "Expected: $SOURCE_ZIP"
+            echo "The ZIP must be at the root of the main branch."
+            exit 1
+          fi
+
+          echo "Checking ZIP integrity..."
+          unzip -t "$ZIP_PATH"
+
+          DEST="$RUNNER_TEMP/yb-v72-fix2"
+          mkdir -p "$DEST"
+
+          unzip -q "$ZIP_PATH" -d "$DEST"
+
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' SETTINGS; do
+            CANDIDATE="$(dirname "$SETTINGS")"
+
+            if [ -s "$CANDIDATE/app/build.gradle" ] &&
+               [ -s "$CANDIDATE/app/google-services.json" ] &&
+               [ -s "$CANDIDATE/app/src/main/AndroidManifest.xml" ] &&
+               [ -s "$CANDIDATE/web-admin/index.html" ] &&
+               [ -s "$CANDIDATE/web-admin/app.js" ] &&
+               [ -s "$CANDIDATE/firebase.json" ] &&
+               [ -s "$CANDIDATE/.firebaserc" ]; then
+
+              PROJECT_DIR="$CANDIDATE"
+              break
+            fi
+
+          done < <(
+            find "$DEST" -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \) \
+              -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Complete Android and Web project not found."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "V72 FIX2 source extracted successfully."
+
+      # --------------------------------------
+      # VALIDATE VERSION AND WEB FILES
+      # --------------------------------------
+
+      - name: Validate V72 FIX2 configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          GRADLE_FILE="$PROJECT_DIR/app/build.gradle"
+          JAVA_FILE="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          WEB_FILE="$PROJECT_DIR/web-admin/app.js"
+
+          test -s "$JAVA_FILE"
+          test -s "$PROJECT_DIR/web-admin/styles.css"
+          test -s "$PROJECT_DIR/web-admin/yb_official_seal.png"
+          test -s "$PROJECT_DIR/web-admin/logo_youngests_business.png"
+
+          echo "Checking Web JavaScript syntax..."
+          node --check "$WEB_FILE"
+
+          echo "Checking Android application ID..."
+          grep -Fq "applicationId 'com.aistudio.youngestbiz.mbkz'" "$GRADLE_FILE"
+
+          echo "Checking version code..."
+          grep -Eq 'versionCode[[:space:]]+72' "$GRADLE_FILE"
+
+          echo "Checking version name..."
+          grep -Fq "versionName '1.72.0-receipt-layout'" "$GRADLE_FILE"
+
+          echo "Checking Firebase Hosting configuration..."
+          node - "$PROJECT_DIR/firebase.json" "$PROJECT_DIR/.firebaserc" <<'NODE'
+          const fs = require('fs');
+
+          const firebase = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const rc = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+          if (firebase.hosting?.public !== 'web-admin') {
+            throw new Error('Firebase Hosting public directory is not web-admin.');
+          }
+
+          if (rc.projects?.default !== 'youngestsbusiness') {
+            throw new Error('Firebase project ID does not match.');
+          }
+
+          console.log('Firebase configuration verified.');
+          NODE
+
+          echo "V72 FIX2 validation successful."
+
+      # --------------------------------------
+      # CONFIGURE ANDROID SIGNING
+      # --------------------------------------
+
+      - name: Configure Android release signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_BASE64" || {
+            echo "::error::KEYSTORE_BASE64 secret is missing."
+            exit 1
+          }
+
+          test -n "$KEYSTORE_PASSWORD" || {
+            echo "::error::KEYSTORE_PASSWORD secret is missing."
+            exit 1
+          }
+
+          test -n "$KEY_PASSWORD" || {
+            echo "::error::KEY_PASSWORD secret is missing."
+            exit 1
+          }
+
+          KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE_FILE"
+
+          test -s "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          KEY_ALIAS="$(
+            keytool -list -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$KEYSTORE_PASSWORD" \
+              2>/dev/null |
+              awk -F': ' '/^Alias name:/{print $2; exit}'
+          )"
+
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Unable to identify keystore alias."
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+          } >> "$GITHUB_ENV"
+
+          echo "Android signing configured."
+
+      # --------------------------------------
+      # BUILD RELEASE APK
+      # --------------------------------------
+
+      - name: Build signed V72 FIX2 release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gradle \
+            --no-daemon \
+            -p "$PROJECT_DIR" \
+            clean :app:assembleRelease \
+            --stacktrace
+
+      # --------------------------------------
+      # VERIFY APK
+      # --------------------------------------
+
+      - name: Verify APK signature and version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+
+          test -s "$APK"
+
+          echo "Verifying APK signature..."
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          echo "Checking APK metadata..."
+          BADGING="$("$AAPT" dump badging "$APK")"
+
+          echo "$BADGING" | grep -Fq \
+            "package: name='com.aistudio.youngestbiz.mbkz'"
+
+          echo "$BADGING" | grep -Fq "versionCode='72'"
+
+          echo "$BADGING" | grep -Fq \
+            "versionName='1.72.0-receipt-layout'"
+
+          mkdir -p "$GITHUB_WORKSPACE/release-output"
+
+          cp "$APK" \
+            "$GITHUB_WORKSPACE/release-output/YOUNGEST-BUSINESS-V72-FIX2-ANDROID.apk"
+
+          sha256sum \
+            "$GITHUB_WORKSPACE/release-output/YOUNGEST-BUSINESS-V72-FIX2-ANDROID.apk" \
+            > "$GITHUB_WORKSPACE/release-output/SHA256SUMS.txt"
+
+          echo "APK signature and version verified."
+
+      - name: Upload V72 FIX2 Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V72-FIX2-ANDROID-APK
+          path: release-output/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Android build summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## V72 FIX2 Android build"
+            echo "- Status: $JOB_STATUS"
+            echo "- Version code: 72"
+            echo "- Version name: 1.72.0-receipt-layout"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+
+  # ==========================================
+  # JOB 2 : WEB ADMIN FIREBASE HOSTING
+  # ==========================================
+
+  deploy-web:
+    name: Deploy Web Admin V72 FIX2
+    needs: build-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Extract and validate V72 FIX2 Web Admin
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_PATH="$GITHUB_WORKSPACE/$SOURCE_ZIP"
+
+          test -s "$ZIP_PATH" || {
+            echo "::error::V72 FIX2 source ZIP not found."
+            exit 1
+          }
+
+          DEST="$RUNNER_TEMP/yb-v72-fix2-web"
+          mkdir -p "$DEST"
+
+          unzip -q "$ZIP_PATH" -d "$DEST"
+
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' CONFIG; do
+            CANDIDATE="$(dirname "$CONFIG")"
+
+            if [ -s "$CANDIDATE/web-admin/index.html" ] &&
+               [ -s "$CANDIDATE/web-admin/app.js" ] &&
+               [ -s "$CANDIDATE/web-admin/yb_official_seal.png" ] &&
+               [ -s "$CANDIDATE/.firebaserc" ]; then
+
+              PROJECT_DIR="$CANDIDATE"
+              break
+            fi
+
+          done < <(
+            find "$DEST" -type f -name firebase.json -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Web Admin project not found in source ZIP."
+            exit 1
+          fi
+
+          node --check "$PROJECT_DIR/web-admin/app.js"
+
+          node - "$PROJECT_DIR/firebase.json" "$PROJECT_DIR/.firebaserc" <<'NODE'
+          const fs = require('fs');
+
+          const firebase = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const rc = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+          if (firebase.hosting?.public !== 'web-admin') {
+            throw new Error('Hosting public directory must be web-admin.');
+          }
+
+          if (rc.projects?.default !== 'youngestsbusiness') {
+            throw new Error('Unexpected Firebase project ID.');
+          }
+
+          console.log('Web Admin and Firebase configuration verified.');
+          NODE
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      # --------------------------------------
+      # FIREBASE AUTHENTICATION
+      # --------------------------------------
+
+      - name: Authenticate Firebase service account
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      # --------------------------------------
+      # DEPLOY HOSTING ONLY
+      # --------------------------------------
+
+      - name: Deploy Web Admin V72 FIX2
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+      - name: Web deployment summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## V72 FIX2 Web Admin deployment"
+            echo "- Status: $JOB_STATUS"
+            echo "- Firebase project: youngestsbusiness"
+            echo "- Hosting directory: web-admin"
+            echo "- Deployment: Hosting only"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
