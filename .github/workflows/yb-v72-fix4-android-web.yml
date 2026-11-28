@@ -1,0 +1,237 @@
+name: V72 FIX4 - Build Android APK and Deploy Web Admin
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '**/YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE-FIX1.zip'
+      - '.github/workflows/yb-v72-fix4-android-web.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yb-v72-fix4
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build Android V72 and Deploy Web Admin
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager -print -quit)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found."
+            exit 1
+          fi
+
+          chmod +x "$SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK installation completed."
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Find and extract V72 source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_NAME="YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE-FIX1.zip"
+
+          ZIP_FILE="$(find . -type f -name "$ZIP_NAME" -print -quit)"
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::V72 source ZIP not found: $ZIP_NAME"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/v72-source"
+
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/v72-source"
+
+          PROJECT_DIR="$(find "$RUNNER_TEMP/v72-source" \
+            -type f -name settings.gradle -print -quit | xargs dirname)"
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::settings.gradle not found."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "::error::Android app/build.gradle not found."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "V72 project found: $PROJECT_DIR"
+
+      - name: Verify Android and Web source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f "$PROJECT_DIR/settings.gradle"
+          test -f "$PROJECT_DIR/build.gradle"
+          test -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/firebase.json"
+          test -f "$PROJECT_DIR/.firebaserc"
+          test -d "$PROJECT_DIR/web-admin"
+
+          echo "Android and Web Admin source verified."
+
+      - name: Prepare Android signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing."
+            exit 1
+          fi
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode \
+            > "$PROJECT_DIR/release-keystore.jks"
+
+          test -s "$PROJECT_DIR/release-keystore.jks"
+
+          echo "Android signing key prepared."
+
+      - name: Build signed Android V72 APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_ALIAS" ] || \
+             [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Android signing secrets are incomplete."
+            exit 1
+          fi
+
+          gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Locate and verify APK
+        id: apk
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_FILE="$(find app/build/outputs/apk/release \
+            -type f -name '*.apk' -print -quit)"
+
+          if [ -z "$APK_FILE" ]; then
+            echo "::error::Release APK not found."
+            exit 1
+          fi
+
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+          "$APKSIGNER" verify --verbose "$APK_FILE"
+
+          mkdir -p "$RUNNER_TEMP/v72-artifacts"
+
+          cp "$APK_FILE" \
+            "$RUNNER_TEMP/v72-artifacts/YOUNGEST-BUSINESS-V72-FIX4.apk"
+
+          echo "APK_PATH=$RUNNER_TEMP/v72-artifacts/YOUNGEST-BUSINESS-V72-FIX4.apk" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V72-FIX4-ANDROID-APK
+          path: ${{ steps.apk.outputs.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Set up Firebase credentials
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::FIREBASE_SERVICE_ACCOUNT_JSON secret is missing."
+            exit 1
+          fi
+
+          CREDENTIAL_FILE="$RUNNER_TEMP/firebase-service-account.json"
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
+            > "$CREDENTIAL_FILE"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIAL_FILE" \
+            >> "$GITHUB_ENV"
+
+      - name: Install Firebase CLI
+        shell: bash
+        run: npm install --global firebase-tools
+
+      - name: Deploy V72 Web Admin
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+      - name: V72 FIX4 summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## YOUNGEST'S BUSINESS V72 FIX4"
+            echo ""
+            echo "- Android SDK installation"
+            echo "- Android V72 release APK"
+            echo "- APK signature verification"
+            echo "- Android APK artifact upload"
+            echo "- Firebase Web Admin deployment"
+          } >> "$GITHUB_STEP_SUMMARY"
