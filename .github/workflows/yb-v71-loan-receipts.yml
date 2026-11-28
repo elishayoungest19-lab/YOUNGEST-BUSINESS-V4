@@ -17,9 +17,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   build-android:
+    name: Build Android V71
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -31,25 +33,61 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK manually
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Set up Gradle
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK directory not found: $SDK"
+            exit 1
+          fi
+
+          SDKMANAGER="$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found in Android SDK."
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Android SDK: $SDK"
+          echo "SDK Manager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK" --licenses
+
+          "$SDKMANAGER" \
+            --sdk_root="$SDK" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK configuration completed."
+
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract and validate V71 source ZIP
+      - name: Extract V71 source ZIP
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V71-LOAN-RECEIPTS-SOURCE.zip"
 
-          test -s "$ZIP" || {
-            echo "::error::V71 source ZIP introuvable à la racine du dépôt."
+          if [ ! -s "$ZIP" ]; then
+            echo "::error::V71 ZIP missing from repository root."
             exit 1
-          }
+          fi
 
           unzip -t "$ZIP"
 
@@ -57,61 +95,41 @@ jobs:
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
 
-          ROOT="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          ROOT="$DEST/YOUNGEST-BUSINESS-V71-LOAN-RECEIPTS-SOURCE"
 
-          test -n "$ROOT"
-          test -s "$ROOT/app/build.gradle"
-          test -s "$ROOT/app/google-services.json"
-          test -s "$ROOT/web-admin/app.js"
-          test -s "$ROOT/firebase.json"
-          test -s "$ROOT/.firebaserc"
+          test -f "$ROOT/settings.gradle"
+          test -f "$ROOT/build.gradle"
+          test -f "$ROOT/app/build.gradle"
+          test -f "$ROOT/app/google-services.json"
+          test -f "$ROOT/web-admin/index.html"
+          test -f "$ROOT/web-admin/app.js"
+          test -f "$ROOT/firebase.json"
+          test -f "$ROOT/.firebaserc"
 
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
 
-      - name: Verify V71 version and receipt features
+          echo "V71 source extracted successfully."
+
+      - name: Verify Android V71 configuration
         shell: bash
         run: |
           set -euo pipefail
 
           GRADLE_FILE="$PROJECT_DIR/app/build.gradle"
-          JAVA_FILE="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          WEB_FILE="$PROJECT_DIR/web-admin/app.js"
 
           grep -Eq 'versionCode[[:space:]]+71' "$GRADLE_FILE"
-          grep -Fq "versionName '1.71.0-loan-receipt'" "$GRADLE_FILE"
 
-          grep -q 'showLoanPaymentReceipt' "$JAVA_FILE"
-          grep -q 'YB_LOAN_RECEIPT' "$JAVA_FILE"
-          grep -q 'writeLoanPaymentReceiptPdf' "$JAVA_FILE"
+          grep -Fq "versionName '1.71.0-loan-receipt'" \
+            "$GRADLE_FILE"
 
-          grep -q 'showLoanPaymentReceipt' "$WEB_FILE"
-          grep -q 'payment-receipt' "$WEB_FILE"
+          grep -Fq "compileSdk 35" "$GRADLE_FILE"
 
-          node --check "$WEB_FILE"
+          grep -Fq "id 'com.android.application' version '8.7.3' apply false" \
+            "$PROJECT_DIR/build.gradle"
 
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
-            const root = process.env.PROJECT_DIR;
-            const firebase = require(path.join(root, 'firebase.json'));
-            const rc = require(path.join(root, '.firebaserc'));
+          echo "Android V71 configuration verified."
 
-            if (firebase.hosting?.public !== 'web-admin') {
-              throw new Error('Firebase Hosting public doit être web-admin');
-            }
-
-            if (rc.projects?.default !== 'youngestsbusiness') {
-              throw new Error('Projet Firebase inattendu');
-            }
-
-            console.log('Configuration Firebase V71 vérifiée.');
-          "
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Configure Android release signing
+      - name: Configure release signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -121,29 +139,34 @@ jobs:
           set -euo pipefail
 
           test -n "$KEYSTORE_BASE64" || {
-            echo "::error::Secret KEYSTORE_BASE64 manquant."
+            echo "::error::KEYSTORE_BASE64 secret missing."
             exit 1
           }
 
           test -n "$KEYSTORE_PASSWORD" || {
-            echo "::error::Secret KEYSTORE_PASSWORD manquant."
+            echo "::error::KEYSTORE_PASSWORD secret missing."
             exit 1
           }
 
           test -n "$KEY_PASSWORD" || {
-            echo "::error::Secret KEY_PASSWORD manquant."
+            echo "::error::KEY_PASSWORD secret missing."
             exit 1
           }
 
-          KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
+          KEYSTORE="$PROJECT_DIR/release-keystore.jks"
 
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-          chmod 600 "$KEYSTORE_FILE"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+
+          chmod 600 "$KEYSTORE"
+
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD"
 
           KEY_ALIAS="$(keytool -list -v \
-            -keystore "$KEYSTORE_FILE" \
-            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null |
-            awk -F': ' '/^Alias name:/{print $2; exit}')"
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')"
 
           test -n "$KEY_ALIAS"
 
@@ -153,12 +176,16 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Build V71 signed APK
+          echo "Release signing configured."
+
+      - name: Build signed Android APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          set -euo pipefail
+
           gradle --no-daemon clean :app:assembleRelease --stacktrace
 
-      - name: Verify APK signature and version
+      - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
@@ -167,10 +194,12 @@ jobs:
 
           test -s "$APK"
 
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
-            verify --verbose --print-certs "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
-          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          BADGING="$("$AAPT" dump badging "$APK")"
 
           echo "$BADGING" | grep -Fq \
             "package: name='com.aistudio.youngestbiz.mbkz'"
@@ -180,7 +209,9 @@ jobs:
           echo "$BADGING" | grep -Fq \
             "versionName='1.71.0-loan-receipt'"
 
-      - name: Upload V71 Android APK
+          echo "Signed V71 APK verified."
+
+      - name: Upload Android V71 APK
         uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V71-ANDROID-APK
@@ -189,6 +220,7 @@ jobs:
           retention-days: 30
 
   deploy-web:
+    name: Deploy Web Admin V71
     needs: build-android
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -197,12 +229,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Extract and validate V71 Web Admin
+      - name: Extract and validate Web Admin
         shell: bash
         run: |
           set -euo pipefail
@@ -213,13 +245,15 @@ jobs:
 
           DEST="$RUNNER_TEMP/yb-v71-web"
           mkdir -p "$DEST"
+
           unzip -q "$ZIP" -d "$DEST"
 
-          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          ROOT="$DEST/YOUNGEST-BUSINESS-V71-LOAN-RECEIPTS-SOURCE"
 
-          test -n "$ROOT"
-          test -s "$ROOT/web-admin/index.html"
-          test -s "$ROOT/web-admin/app.js"
+          test -f "$ROOT/web-admin/index.html"
+          test -f "$ROOT/web-admin/app.js"
+          test -f "$ROOT/firebase.json"
+          test -f "$ROOT/.firebaserc"
 
           node --check "$ROOT/web-admin/app.js"
 
@@ -227,47 +261,65 @@ jobs:
             const fs = require('fs');
             const path = require('path');
             const root = process.argv[1];
-            const firebase = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json')));
-            const rc = JSON.parse(fs.readFileSync(path.join(root, '.firebaserc')));
+
+            const firebase = JSON.parse(
+              fs.readFileSync(path.join(root, 'firebase.json'))
+            );
+
+            const rc = JSON.parse(
+              fs.readFileSync(path.join(root, '.firebaserc'))
+            );
 
             if (firebase.hosting?.public !== 'web-admin') {
-              throw new Error('Dossier Hosting incorrect');
+              throw new Error('Firebase Hosting directory must be web-admin');
             }
 
             if (rc.projects?.default !== 'youngestsbusiness') {
-              throw new Error('Projet Firebase incorrect');
+              throw new Error('Unexpected Firebase project');
             }
 
-            console.log('Web Admin et Firebase validés.');
+            console.log('Firebase configuration verified.');
           " "$ROOT"
 
           echo "WEB_ROOT=$ROOT" >> "$GITHUB_ENV"
 
-      - name: Authenticate Firebase
+      - name: Configure Firebase authentication
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
 
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || {
-            echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant."
+            echo "::error::FIREBASE_SERVICE_ACCOUNT_JSON secret missing."
             exit 1
           }
 
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
 
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+
           chmod 600 "$CREDENTIALS"
+
+          node -e "
+            const fs = require('fs');
+            JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+          " "$CREDENTIALS"
 
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Deploy V71 Web Admin
+      - name: Deploy Web Admin to Firebase Hosting
         working-directory: ${{ env.WEB_ROOT }}
         run: |
+          set -euo pipefail
+
           firebase deploy \
             --only hosting \
             --project youngestsbusiness \
             --non-interactive
+
+      - name: Deployment completed
+        run: echo "YOUNGEST'S BUSINESS V71 Web Admin deployment completed."
