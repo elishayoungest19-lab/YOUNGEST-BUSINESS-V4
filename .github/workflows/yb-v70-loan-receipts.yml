@@ -1,0 +1,266 @@
+name: YOUNGEST'S BUSINESS V70 - LOAN RECEIPTS ANDROID WEB
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'YOUNGEST-BUSINESS-V70-LOAN-RECEIPTS-SOURCE.zip'
+      - '.github/workflows/yb-v70-loan-receipts.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yb-v70-loan-receipts
+  cancel-in-progress: false
+
+jobs:
+
+  build-android:
+    name: Build Android APK V70
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract and verify V70 source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V70-LOAN-RECEIPTS-SOURCE.zip"
+
+          if [ ! -s "$ZIP" ]; then
+            echo "::error::V70 ZIP is missing from repository root."
+            exit 1
+          fi
+
+          unzip -t "$ZIP"
+
+          DEST="$RUNNER_TEMP/yb-v70-source"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+
+          if [ -f "$DEST/settings.gradle" ]; then
+            ROOT="$DEST"
+          else
+            ROOT="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          fi
+
+          if [ -z "$ROOT" ]; then
+            echo "::error::settings.gradle not found."
+            exit 1
+          fi
+
+          test -s "$ROOT/build.gradle"
+          test -s "$ROOT/settings.gradle"
+          test -s "$ROOT/app/build.gradle"
+          test -s "$ROOT/app/google-services.json"
+          test -s "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
+          grep -Eq 'versionCode[[:space:]]+70' "$ROOT/app/build.gradle"
+          grep -Fq "versionName '1.70.0-loan-receipts'" "$ROOT/app/build.gradle"
+
+          grep -q 'showLoanPaymentReceipt' "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+
+          echo "V70 Android source verified."
+
+      - name: Configure Android signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_BASE64" || {
+            echo "::error::Missing KEYSTORE_BASE64 secret."
+            exit 1
+          }
+
+          test -n "$KEYSTORE_PASSWORD" || {
+            echo "::error::Missing KEYSTORE_PASSWORD secret."
+            exit 1
+          }
+
+          test -n "$KEY_PASSWORD" || {
+            echo "::error::Missing KEY_PASSWORD secret."
+            exit 1
+          }
+
+          KS="$PROJECT_DIR/release-keystore.jks"
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
+          chmod 600 "$KS"
+
+          ALIAS="$(keytool -list -v \
+            -keystore "$KS" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')"
+
+          test -n "$ALIAS" || {
+            echo "::error::Unable to read keystore alias."
+            exit 1
+          }
+
+          {
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ALIAS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed Android APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
+          test -s "$APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+
+          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
+          echo "$BADGING" | grep -Fq "versionCode='70'"
+          echo "$BADGING" | grep -Fq "versionName='1.70.0-loan-receipts'"
+
+          echo "APK V70 verified successfully."
+
+      - name: Upload Android APK V70
+        uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V70-ANDROID-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy-web:
+    name: Deploy Web Admin V70
+    needs: build-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Extract and verify Web Admin V70
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V70-LOAN-RECEIPTS-SOURCE.zip"
+
+          test -s "$ZIP"
+
+          DEST="$RUNNER_TEMP/yb-v70-web"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+
+          if [ -f "$DEST/firebase.json" ]; then
+            ROOT="$DEST"
+          else
+            ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          fi
+
+          if [ -z "$ROOT" ]; then
+            echo "::error::firebase.json not found."
+            exit 1
+          fi
+
+          test -s "$ROOT/web-admin/index.html"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/.firebaserc"
+
+          node --check "$ROOT/web-admin/app.js"
+
+          node - "$ROOT/firebase.json" "$ROOT/.firebaserc" <<'NODE'
+          const fs = require('fs');
+
+          const firebase = JSON.parse(
+            fs.readFileSync(process.argv[2], 'utf8')
+          );
+
+          const rc = JSON.parse(
+            fs.readFileSync(process.argv[3], 'utf8')
+          );
+
+          if (firebase.hosting?.public !== 'web-admin') {
+            throw new Error('Firebase Hosting public directory must be web-admin');
+          }
+
+          if (rc.projects?.default !== 'youngestsbusiness') {
+            throw new Error('Unexpected Firebase project ID');
+          }
+
+          console.log('Firebase configuration verified.');
+          NODE
+
+          echo "WEB_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Authenticate Firebase
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || {
+            echo "::error::Missing FIREBASE_SERVICE_ACCOUNT_JSON secret."
+            exit 1
+          }
+
+          CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+          chmod 600 "$CREDENTIALS"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      - name: Deploy V70 Web Admin to Firebase
+        working-directory: ${{ env.WEB_ROOT }}
+        run: |
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
