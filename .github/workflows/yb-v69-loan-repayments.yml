@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V69 — LOAN REPAYMENTS ANDROID + WEB
+name: YOUNGEST'S BUSINESS V69 - LOAN REPAYMENTS ANDROID + WEB
 
 on:
   workflow_dispatch:
@@ -17,9 +17,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   build-android:
+    name: Build Android V69 APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -31,10 +33,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK V4
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
 
-      - name: Setup Gradle
+      - name: Install Android SDK 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -46,7 +57,11 @@ jobs:
 
           ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V69-LOAN-REPAYMENTS-SOURCE.zip"
 
-          test -s "$ZIP"
+          if [ ! -s "$ZIP" ]; then
+            echo "V69 source ZIP not found"
+            exit 1
+          fi
+
           unzip -t "$ZIP"
 
           DEST="$RUNNER_TEMP/yb-v69"
@@ -55,7 +70,11 @@ jobs:
 
           ROOT="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
 
-          test -n "$ROOT"
+          if [ -z "$ROOT" ]; then
+            echo "Android project not found"
+            exit 1
+          fi
+
           test -s "$ROOT/app/build.gradle"
           test -s "$ROOT/app/google-services.json"
           test -s "$ROOT/web-admin/app.js"
@@ -71,10 +90,9 @@ jobs:
 
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "V69 source validation successful"
 
-      - name: Configure release signing
+      - name: Configure Android release signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -83,19 +101,26 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD" || {
-            echo 'Missing Android signing secrets'
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Android signing secrets are missing"
             exit 1
-          }
+          fi
 
-          KS="$PROJECT_DIR/release-keystore.jks"
+          KEYSTORE="$PROJECT_DIR/release-keystore.jks"
 
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
-          chmod 600 "$KS"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
 
-          ALIAS="$(keytool -list -v -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+          chmod 600 "$KEYSTORE"
 
-          test -n "$ALIAS"
+          ALIAS="$(keytool -list -v \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')"
+
+          if [ -z "$ALIAS" ]; then
+            echo "Keystore alias could not be detected"
+            exit 1
+          fi
 
           {
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -103,11 +128,16 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$ALIAS"
           } >> "$GITHUB_ENV"
 
+          echo "Android signing configured"
+
       - name: Build V69 release APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
 
-      - name: Verify APK package and version
+      - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
@@ -124,6 +154,8 @@ jobs:
           echo "$BADGING" | grep -Fq "versionCode='69'"
           echo "$BADGING" | grep -Fq "versionName='1.69.0-loan-repayments'"
 
+          echo "V69 APK verified successfully"
+
       - name: Upload V69 Android APK
         uses: actions/upload-artifact@v4
         with:
@@ -133,9 +165,10 @@ jobs:
           retention-days: 30
 
   deploy-web:
+    name: Deploy Web Admin V69
     needs: build-android
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -161,25 +194,50 @@ jobs:
 
           ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
 
-          test -n "$ROOT"
+          if [ -z "$ROOT" ]; then
+            echo "Firebase project not found"
+            exit 1
+          fi
+
+          test -s "$ROOT/web-admin/index.html"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/web-admin/styles.css"
 
           node --check "$ROOT/web-admin/app.js"
 
-          node -e "const f=require('$ROOT/firebase.json');const p=require('$ROOT/.firebaserc');if(f.hosting?.public!=='web-admin')throw Error('Hosting public must be web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Unexpected Firebase project');"
+          node -e "
+          const f = require('$ROOT/firebase.json');
+          const p = require('$ROOT/.firebaserc');
+
+          if (f.hosting.public !== 'web-admin') {
+            throw new Error('Firebase Hosting public directory is incorrect');
+          }
+
+          if (p.projects.default !== 'youngestsbusiness') {
+            throw new Error('Firebase project is incorrect');
+          }
+
+          console.log('Firebase configuration verified');
+          "
 
           echo "WEB_ROOT=$ROOT" >> "$GITHUB_ENV"
 
       - name: Authenticate Firebase
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
 
-          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Firebase service account secret is missing"
+            exit 1
+          fi
 
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
 
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+
           chmod 600 "$CREDENTIALS"
 
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
@@ -187,6 +245,15 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Deploy Web Admin Hosting only
+      - name: Deploy Web Admin Hosting
         working-directory: ${{ env.WEB_ROOT }}
-        run: firebase deploy --only hosting --project youngestsbusiness --non-interactive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+          echo "V69 Web Admin deployment completed"
