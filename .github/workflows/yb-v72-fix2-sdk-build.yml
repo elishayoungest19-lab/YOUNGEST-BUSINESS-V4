@@ -35,29 +35,35 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          accept-android-sdk-licenses: true
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK packages installed."
 
       - name: Verify Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --list_installed
-
+          test -d "$ANDROID_HOME/platform-tools"
           test -d "$ANDROID_HOME/platforms/android-35"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
 
-          echo "Android SDK packages verified."
+          echo "Android SDK verification successful."
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Find and extract V72 FIX1 source ZIP
+      - name: Find and extract V72 source ZIP
         id: source
         shell: bash
         run: |
@@ -71,8 +77,6 @@ jobs:
             echo "::error::Source ZIP not found: $ZIP_NAME"
             exit 1
           fi
-
-          echo "Source ZIP found: $ZIP_FILE"
 
           mkdir -p "$RUNNER_TEMP/v72-source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/v72-source"
@@ -158,8 +162,9 @@ jobs:
           {
             echo "## YOUNGEST'S BUSINESS V72 FIX2"
             echo ""
-            echo "- Android SDK setup using setup-android v4"
             echo "- Android release build"
+            echo "- Android SDK packages installed"
             echo "- APK signature verification"
-            echo "- Artifact: YOUNGEST-BUSINESS-V72-FIX2-ANDROID-APK"
+            echo "- Android APK artifact uploaded"
+            echo "- Web Admin deployment: not included"
           } >> "$GITHUB_STEP_SUMMARY"
