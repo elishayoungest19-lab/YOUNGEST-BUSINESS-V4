@@ -7,7 +7,7 @@ on:
       - main
     paths:
       - '**/YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE-FIX1.zip'
-      - '.github/workflows/yb-v72-receipt-layout-fix2.yml'
+      - '.github/workflows/yb-v72-fix2-sdk-build.yml'
 
 permissions:
   contents: read
@@ -33,13 +33,26 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          accept-android-sdk-licenses: true
           packages: |
             platform-tools
             platforms;android-35
             build-tools;35.0.0
+
+      - name: Verify Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          sdkmanager --list_installed
+
+          test -d "$ANDROID_HOME/platforms/android-35"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+          echo "Android SDK packages verified."
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -79,20 +92,6 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
           echo "Android project located: $PROJECT_DIR"
-
-      - name: Check Android SDK packages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "ANDROID_HOME=$ANDROID_HOME"
-
-          sdkmanager --list_installed
-
-          test -d "$ANDROID_HOME/platforms/android-35"
-          test -d "$ANDROID_HOME/build-tools/35.0.0"
-
-          echo "Android SDK packages verified."
 
       - name: Build V72 release APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -139,11 +138,6 @@ jobs:
 
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
 
-          if [ ! -f "$APKSIGNER" ]; then
-            echo "::error::apksigner not found."
-            exit 1
-          fi
-
           "$APKSIGNER" verify --verbose \
             "${{ steps.apk.outputs.APK_PATH }}"
 
@@ -164,8 +158,8 @@ jobs:
           {
             echo "## YOUNGEST'S BUSINESS V72 FIX2"
             echo ""
+            echo "- Android SDK setup using setup-android v4"
             echo "- Android release build"
-            echo "- Android SDK setup without obsolete tools package"
             echo "- APK signature verification"
             echo "- Artifact: YOUNGEST-BUSINESS-V72-FIX2-ANDROID-APK"
           } >> "$GITHUB_STEP_SUMMARY"
