@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE.zip'
+      - 'YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE-FIX1.zip'
       - '.github/workflows/yb-v72-receipt-layout.yml'
 
 permissions:
@@ -19,7 +19,7 @@ concurrency:
 
 env:
   FIREBASE_PROJECT: youngestsbusiness
-  SOURCE_ZIP: YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE.zip
+  SOURCE_ZIP: YOUNGEST-BUSINESS-V72-RECEIPT-LAYOUT-SOURCE-FIX1.zip
 
 jobs:
 
@@ -360,7 +360,6 @@ jobs:
 
           node --check "$PROJECT_DIR/web-admin/app.js"
 
-          # Confirm Hosting directory
           node - "$PROJECT_DIR/firebase.json" "$PROJECT_DIR/.firebaserc" <<'NODE'
           const fs = require('fs');
 
