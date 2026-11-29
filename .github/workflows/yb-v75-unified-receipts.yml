@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V75 - UNIFIED RECEIPTS
+name: YOUNGEST'S BUSINESS V75 - OFFICIAL RECEIPTS
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - '**V75**SOURCE.zip'
+      - '**V75*M*GAGE*SOURCE.zip'
       - '.github/workflows/yb-v75-unified-receipts.yml'
 
 permissions:
@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   build-android:
     name: Build Android V75 APK
     runs-on: ubuntu-latest
@@ -35,40 +36,46 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Find, extract and validate the existing V75 ZIP
+      - name: Find and extract existing V75 ZIP
         id: source
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for V75 source ZIP..."
+          echo "Searching for V75 source archive..."
 
-          find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*V75*M*GAGE*SOURCE.zip' -print
-
-          ZIP="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*V75*M*GAGE*SOURCE.zip' -print -quit)"
+          ZIP="$(find "$GITHUB_WORKSPACE" \
+            -maxdepth 1 \
+            -type f \
+            -iname '*V75*M*GAGE*SOURCE.zip' \
+            -print -quit)"
 
           if [ -z "$ZIP" ] || [ ! -s "$ZIP" ]; then
-            echo "ERROR: V75 source ZIP not found."
+            echo "ERROR: V75 ZIP not found."
             ls -lah "$GITHUB_WORKSPACE"
             exit 1
           fi
 
-          echo "Found archive: $(basename "$ZIP")"
+          echo "Found: $(basename "$ZIP")"
+
           unzip -t "$ZIP"
 
-          DEST="$RUNNER_TEMP/yb-v75-source"
+          DEST="$RUNNER_TEMP/yb-v75"
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
 
-          BUILD_FILE="$(find "$DEST" -type f -path '*/app/build.gradle' -print -quit)"
+          BUILD_FILE="$(find "$DEST" \
+            -type f \
+            -path '*/app/build.gradle' \
+            -print -quit)"
 
           if [ -z "$BUILD_FILE" ]; then
-            echo "ERROR: app/build.gradle not found."
+            echo "ERROR: Android build.gradle not found."
             exit 1
           fi
 
@@ -83,17 +90,21 @@ jobs:
           test -s "$ROOT/firebase.json"
           test -s "$ROOT/.firebaserc"
 
-          echo "Checking V75 version..."
+          echo "Checking Android version..."
 
           grep -Eq 'versionCode[[:space:]]+75' "$BUILD_FILE"
+
           grep -Fq "versionName '1.75.0-loan-collateral-receipt'" "$BUILD_FILE"
 
-          echo "Checking official signature and seal..."
+          echo "Checking official receipt assets..."
 
           test -s "$ROOT/web-admin/assets/yb-signature.png"
           test -s "$ROOT/web-admin/assets/yb-official-seal.png"
+
           test -s "$ROOT/app/src/main/res/drawable-nodpi/yb_signature.png"
           test -s "$ROOT/app/src/main/res/drawable-nodpi/yb_official_seal.png"
+
+          echo "Checking Web Admin JavaScript..."
 
           node --check "$ROOT/web-admin/app.js"
 
@@ -102,13 +113,14 @@ jobs:
           echo "project_dir=$ROOT" >> "$GITHUB_OUTPUT"
 
       - name: Install Android SDK packages
-        shell: bash
         run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Configure Android release signing
+      - name: Configure Android signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -117,19 +129,24 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64" || { echo "Missing KEYSTORE_BASE64"; exit 1; }
-          test -n "$KEYSTORE_PASSWORD" || { echo "Missing KEYSTORE_PASSWORD"; exit 1; }
-          test -n "$KEY_PASSWORD" || { echo "Missing KEY_PASSWORD"; exit 1; }
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
 
           PROJECT_DIR='${{ steps.source.outputs.project_dir }}'
-          KEYSTORE="$PROJECT_DIR/release-keystore.jks"
 
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
-          chmod 600 "$KEYSTORE"
+          KS="$PROJECT_DIR/release-keystore.jks"
 
-          ALIAS="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
 
-          test -n "$ALIAS" || { echo "Keystore alias not found"; exit 1; }
+          chmod 600 "$KS"
+
+          ALIAS="$(keytool -list -v \
+            -keystore "$KS" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')"
+
+          test -n "$ALIAS"
 
           {
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -137,41 +154,51 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$ALIAS"
           } >> "$GITHUB_ENV"
 
+          echo "Android signing configured."
+
       - name: Build V75 release APK
         shell: bash
         run: |
           set -euo pipefail
+
           PROJECT_DIR='${{ steps.source.outputs.project_dir }}'
+
           cd "$PROJECT_DIR"
+
           gradle --no-daemon clean :app:assembleRelease --stacktrace
 
-      - name: Verify signed APK and version
+      - name: Verify APK signature and version
         shell: bash
         run: |
           set -euo pipefail
 
           PROJECT_DIR='${{ steps.source.outputs.project_dir }}'
+
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
 
           test -s "$APK"
 
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify --verbose "$APK"
 
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
 
           echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
+
           echo "$BADGING" | grep -Fq "versionCode='75'"
+
           echo "$BADGING" | grep -Fq "versionName='1.75.0-loan-collateral-receipt'"
 
-          echo "Signed V75 APK verified."
+          echo "V75 APK successfully verified."
 
-      - name: Upload V75 Android APK
+      - name: Upload Android V75 APK
         uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V75-ANDROID-APK
           path: ${{ steps.source.outputs.project_dir }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
 
   deploy-web:
     name: Deploy V75 Web Admin
@@ -188,27 +215,35 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Find, extract and validate the existing V75 ZIP
+      - name: Find and extract V75 ZIP
         id: source
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*V75*M*GAGE*SOURCE.zip' -print -quit)"
+          ZIP="$(find "$GITHUB_WORKSPACE" \
+            -maxdepth 1 \
+            -type f \
+            -iname '*V75*M*GAGE*SOURCE.zip' \
+            -print -quit)"
 
           if [ -z "$ZIP" ] || [ ! -s "$ZIP" ]; then
-            echo "ERROR: V75 source ZIP not found."
+            echo "ERROR: V75 ZIP not found."
             ls -lah "$GITHUB_WORKSPACE"
             exit 1
           fi
 
-          echo "Found archive: $(basename "$ZIP")"
+          echo "Found: $(basename "$ZIP")"
 
-          DEST="$RUNNER_TEMP/yb-v75-web-source"
+          DEST="$RUNNER_TEMP/yb-v75-web"
           mkdir -p "$DEST"
+
           unzip -q "$ZIP" -d "$DEST"
 
-          FIREBASE_FILE="$(find "$DEST" -type f -name firebase.json -print -quit)"
+          FIREBASE_FILE="$(find "$DEST" \
+            -type f \
+            -name firebase.json \
+            -print -quit)"
 
           test -n "$FIREBASE_FILE"
 
@@ -217,12 +252,14 @@ jobs:
           test -s "$ROOT/web-admin/index.html"
           test -s "$ROOT/web-admin/app.js"
           test -s "$ROOT/web-admin/styles.css"
+          test -s "$ROOT/.firebaserc"
 
           node --check "$ROOT/web-admin/app.js"
 
           node - "$ROOT" <<'NODE'
           const fs = require('fs');
           const path = require('path');
+
           const root = process.argv[2];
 
           const firebase = JSON.parse(
@@ -233,12 +270,12 @@ jobs:
             fs.readFileSync(path.join(root, '.firebaserc'), 'utf8')
           );
 
-          if (!firebase.hosting || firebase.hosting.public !== 'web-admin') {
-            throw new Error('Firebase Hosting folder must be web-admin');
+          if (firebase.hosting.public !== 'web-admin') {
+            throw new Error('Incorrect Hosting public directory');
           }
 
-          if (!rc.projects || rc.projects.default !== 'youngestsbusiness') {
-            throw new Error('Firebase project must be youngestsbusiness');
+          if (rc.projects.default !== 'youngestsbusiness') {
+            throw new Error('Incorrect Firebase project');
           }
 
           console.log('Firebase configuration verified.');
@@ -253,14 +290,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || {
-            echo "Missing FIREBASE_SERVICE_ACCOUNT_JSON"
-            exit 1
-          }
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
 
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
 
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+
           chmod 600 "$CREDENTIALS"
 
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
@@ -268,12 +303,13 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Deploy V75 Web Admin to Firebase Hosting
+      - name: Deploy V75 Web Admin
         shell: bash
         run: |
           set -euo pipefail
 
           PROJECT_DIR='${{ steps.source.outputs.project_dir }}'
+
           cd "$PROJECT_DIR"
 
           firebase deploy \
