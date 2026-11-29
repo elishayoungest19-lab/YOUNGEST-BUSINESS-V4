@@ -1,11 +1,12 @@
-name: YOUNGEST'S BUSINESS V76 — SECURE LOAN DELETION
+name: YOUNGEST'S BUSINESS V76 - SECURE LOAN DELETION
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
-      - 'YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-SOURCE.zip'
+      - 'YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-FREE-SOURCE.zip'
       - '.github/workflows/yb-v76-secure-loan-deletion.yml'
 
 permissions:
@@ -17,54 +18,74 @@ concurrency:
 
 env:
   FIREBASE_PROJECT: youngestsbusiness
-  SOURCE_ZIP: YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-SOURCE.zip
+  SOURCE_ZIP: YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-FREE-SOURCE.zip
 
 jobs:
+
   build-android:
-    name: Build and verify V76 Android APK
+    name: Build and verify V77 Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v4
+      - name: Setup Android
+        uses: android-actions/setup-android@v4
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract and validate V76 source
+      - name: Extract and validate V77 source
         shell: bash
         run: |
           set -euo pipefail
+
           ZIP="$GITHUB_WORKSPACE/$SOURCE_ZIP"
           test -s "$ZIP"
           unzip -t "$ZIP"
-          DEST="$RUNNER_TEMP/yb-v76"
+
+          DEST="$RUNNER_TEMP/yb-v77"
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
-          ROOT="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
-          test -n "$ROOT"
+
+          SETTINGS="$(find "$DEST" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          test -n "$SETTINGS"
+
+          ROOT="$(dirname "$SETTINGS")"
+
           test -s "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           test -s "$ROOT/app/google-services.json"
           test -s "$ROOT/web-admin/app.js"
           test -s "$ROOT/functions/index.js"
+          test -s "$ROOT/firestore.rules"
+          test -s "$ROOT/firebase.json"
+          test -s "$ROOT/.firebaserc"
+
           node --check "$ROOT/web-admin/app.js"
-          node --check "$ROOT/functions/index.js"
+
           ! grep -Fq 'deleteLoanSecurely' "$ROOT/web-admin/app.js"
           ! grep -Fq 'getHttpsCallable("deleteLoanSecurely")' "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
           grep -Fq 'yb_loan_deletion_tombstones' "$ROOT/firestore.rules"
-          grep -Eq 'versionCode[[:space:]]+77' "$ROOT/app/build.gradle"
-          grep -Fq "versionName '1.77.0-secure-loan-deletion-free'" "$ROOT/app/build.gradle"
+
+          grep -Eq 'versionCode[[:space:]]*=?[[:space:]]*77' "$ROOT/app/build.gradle"
+          grep -Eq "versionName[[:space:]]*=?[[:space:]]*['\"]1.77.0-secure-loan-deletion-free['\"]" "$ROOT/app/build.gradle"
+
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
 
       - name: Install Android SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Configure Android release signing
         shell: bash
@@ -74,35 +95,50 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD"
+
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+
           KS="$PROJECT_DIR/release-keystore.jks"
+
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
           chmod 600 "$KS"
+
           ALIAS="$(keytool -list -v -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+
           test -n "$ALIAS"
+
           {
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
             echo "ANDROID_KEY_ALIAS=$ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Build Android release APK
+      - name: Build V77 release APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
+        run: |
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
 
       - name: Verify signed APK
         shell: bash
         run: |
           set -euo pipefail
+
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
           test -s "$APK"
+
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+
           echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
           echo "$BADGING" | grep -Fq "versionCode='77'"
           echo "$BADGING" | grep -Fq "versionName='1.77.0-secure-loan-deletion-free'"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload V77 APK
+        uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V77-SECURE-LOAN-DELETION-FREE-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
@@ -114,10 +150,13 @@ jobs:
     needs: build-android
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
@@ -125,16 +164,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           ZIP="$GITHUB_WORKSPACE/$SOURCE_ZIP"
           test -s "$ZIP"
-          DEST="$RUNNER_TEMP/yb-v76-firebase"
+
+          DEST="$RUNNER_TEMP/yb-v77-firebase"
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
-          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
-          test -n "$ROOT"
+
+          FIREBASE_JSON="$(find "$DEST" -type f -name firebase.json -print -quit)"
+          test -n "$FIREBASE_JSON"
+
+          ROOT="$(dirname "$FIREBASE_JSON")"
+
+          test -s "$ROOT/web-admin/index.html"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/firestore.rules"
+
           node --check "$ROOT/web-admin/app.js"
-          node --check "$ROOT/functions/index.js"
-          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$ROOT/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$ROOT/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting public must be web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Firebase project mismatch');"
+
+          node - "$ROOT" <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const root = process.argv[2];
+
+          const firebase = JSON.parse(
+            fs.readFileSync(path.join(root, 'firebase.json'), 'utf8')
+          );
+
+          const project = JSON.parse(
+            fs.readFileSync(path.join(root, '.firebaserc'), 'utf8')
+          );
+
+          if (firebase.hosting?.public !== 'web-admin') {
+            throw new Error('Hosting public must be web-admin');
+          }
+
+          if (project.projects?.default !== 'youngestsbusiness') {
+            throw new Error('Firebase project mismatch');
+          }
+          NODE
+
           echo "FIREBASE_ROOT=$ROOT" >> "$GITHUB_ENV"
 
       - name: Authenticate Firebase
@@ -143,10 +213,14 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
+
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
           chmod 600 "$CREDENTIALS"
+
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
 
       - name: Install Firebase CLI
@@ -154,4 +228,5 @@ jobs:
 
       - name: Deploy Hosting and Firestore Rules only
         working-directory: ${{ env.FIREBASE_ROOT }}
-        run: firebase deploy --only hosting,firestore:rules --project "$FIREBASE_PROJECT" --non-interactive
+        run: |
+          firebase deploy --only hosting,firestore:rules --project "$FIREBASE_PROJECT" --non-interactive
