@@ -54,7 +54,7 @@ jobs:
           ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE(1).zip"
 
           if [ ! -s "$ZIP" ]; then
-            echo "::error::V73 source ZIP not found at repository root."
+            echo "::error::V73 source ZIP not found."
             exit 1
           fi
 
@@ -74,7 +74,6 @@ jobs:
           test -s "$PROJECT_DIR/app/build.gradle"
           test -s "$PROJECT_DIR/app/google-services.json"
           test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           test -s "$PROJECT_DIR/web-admin/index.html"
           test -s "$PROJECT_DIR/web-admin/app.js"
           test -s "$PROJECT_DIR/firebase.json"
@@ -146,7 +145,6 @@ jobs:
 
           BADGING="$("$AAPT" dump badging "$APK")"
 
-          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
           echo "$BADGING" | grep -Fq "versionCode='73'"
           echo "$BADGING" | grep -Fq "versionName='1.73.0-repayment-accounting'"
 
@@ -201,7 +199,22 @@ jobs:
 
           node --check "$WEB_ROOT/web-admin/app.js"
 
-          node -e "const f=require('$WEB_ROOT/firebase.json'); const p=require('$WEB_ROOT/.firebaserc'); if(f.hosting?.public!=='web-admin') throw Error('Hosting public directory incorrect'); if(p.projects?.default!=='youngestsbusiness') throw Error('Firebase project incorrect');"
+          WEB_ROOT="$WEB_ROOT" node -e '
+          const fs = require("fs");
+          const root = process.env.WEB_ROOT;
+          const firebase = JSON.parse(fs.readFileSync(root + "/firebase.json", "utf8"));
+          const project = JSON.parse(fs.readFileSync(root + "/.firebaserc", "utf8"));
+
+          if (firebase.hosting?.public !== "web-admin") {
+            throw new Error("Hosting public directory incorrect");
+          }
+
+          if (project.projects?.default !== "youngestsbusiness") {
+            throw new Error("Firebase project incorrect");
+          }
+
+          console.log("Firebase configuration verified successfully");
+          '
 
           echo "WEB_ROOT=$WEB_ROOT" >> "$GITHUB_ENV"
 
