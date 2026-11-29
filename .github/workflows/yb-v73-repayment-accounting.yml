@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE(1).zip'
+      - 'YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip'
       - '.github/workflows/yb-v73-repayment-accounting.yml'
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE(1).zip"
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip"
 
           if [ ! -s "$ZIP" ]; then
             echo "::error::V73 source ZIP not found."
@@ -76,6 +76,7 @@ jobs:
           test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
           test -s "$PROJECT_DIR/web-admin/index.html"
           test -s "$PROJECT_DIR/web-admin/app.js"
+          test -s "$PROJECT_DIR/web-admin/styles.css"
           test -s "$PROJECT_DIR/firebase.json"
           test -s "$PROJECT_DIR/.firebaserc"
           test -s "$PROJECT_DIR/README-V73-CALCUL-REMBOURSEMENT.md"
@@ -91,7 +92,8 @@ jobs:
             echo "## V73 source verification"
             echo "- Source ZIP verified"
             echo "- Android project found"
-            echo "- Web Admin JavaScript syntax OK"
+            echo "- Web Admin files found"
+            echo "- JavaScript syntax OK"
             echo "- Version: 1.73.0-repayment-accounting"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -104,9 +106,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64" || { echo "::error::KEYSTORE_BASE64 missing"; exit 1; }
-          test -n "$KEYSTORE_PASSWORD" || { echo "::error::KEYSTORE_PASSWORD missing"; exit 1; }
-          test -n "$KEY_PASSWORD" || { echo "::error::KEY_PASSWORD missing"; exit 1; }
+          test -n "$KEYSTORE_BASE64" || {
+            echo "::error::KEYSTORE_BASE64 missing"
+            exit 1
+          }
+
+          test -n "$KEYSTORE_PASSWORD" || {
+            echo "::error::KEYSTORE_PASSWORD missing"
+            exit 1
+          }
+
+          test -n "$KEY_PASSWORD" || {
+            echo "::error::KEY_PASSWORD missing"
+            exit 1
+          }
 
           KEYSTORE="$PROJECT_DIR/release-keystore.jks"
 
@@ -114,9 +127,15 @@ jobs:
           test -s "$KEYSTORE"
           chmod 600 "$KEYSTORE"
 
-          KEY_ALIAS="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+          KEY_ALIAS="$(keytool -list -v \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null |
+            awk -F': ' '/^Alias name:/{print $2; exit}')"
 
-          test -n "$KEY_ALIAS" || { echo "::error::Keystore alias not found"; exit 1; }
+          test -n "$KEY_ALIAS" || {
+            echo "::error::Keystore alias not found"
+            exit 1
+          }
 
           {
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -183,7 +202,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE(1).zip"
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip"
 
           test -s "$ZIP"
 
@@ -196,14 +215,21 @@ jobs:
           test -n "$WEB_ROOT"
           test -s "$WEB_ROOT/web-admin/index.html"
           test -s "$WEB_ROOT/web-admin/app.js"
+          test -s "$WEB_ROOT/web-admin/styles.css"
 
           node --check "$WEB_ROOT/web-admin/app.js"
 
           WEB_ROOT="$WEB_ROOT" node -e '
           const fs = require("fs");
           const root = process.env.WEB_ROOT;
-          const firebase = JSON.parse(fs.readFileSync(root + "/firebase.json", "utf8"));
-          const project = JSON.parse(fs.readFileSync(root + "/.firebaserc", "utf8"));
+
+          const firebase = JSON.parse(
+            fs.readFileSync(root + "/firebase.json", "utf8")
+          );
+
+          const project = JSON.parse(
+            fs.readFileSync(root + "/.firebaserc", "utf8")
+          );
 
           if (firebase.hosting?.public !== "web-admin") {
             throw new Error("Hosting public directory incorrect");
