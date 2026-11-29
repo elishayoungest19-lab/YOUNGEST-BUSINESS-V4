@@ -1,0 +1,160 @@
+name: YOUNGEST'S BUSINESS V76 — SECURE LOAN DELETION
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-SOURCE.zip'
+      - '.github/workflows/yb-v76-secure-loan-deletion.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yb-v76-secure-loan-deletion
+  cancel-in-progress: false
+
+env:
+  FIREBASE_PROJECT: youngestsbusiness
+  SOURCE_ZIP: YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-SOURCE.zip
+
+jobs:
+  build-android:
+    name: Build and verify V76 Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract and validate V76 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/$SOURCE_ZIP"
+          test -s "$ZIP"
+          unzip -t "$ZIP"
+          DEST="$RUNNER_TEMP/yb-v76"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          ROOT="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          test -n "$ROOT"
+          test -s "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          test -s "$ROOT/app/google-services.json"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/functions/index.js"
+          node --check "$ROOT/web-admin/app.js"
+          node --check "$ROOT/functions/index.js"
+          grep -Fq 'deleteLoanSecurely' "$ROOT/functions/index.js"
+          grep -Fq 'deleteLoanSecurely' "$ROOT/web-admin/app.js"
+          grep -Fq 'deleteLoanSecurely' "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          grep -Fq 'yb_loan_deletion_tombstones' "$ROOT/firestore.rules"
+          grep -Eq 'versionCode[[:space:]]+76' "$ROOT/app/build.gradle"
+          grep -Fq "versionName '1.76.0-secure-loan-deletion'" "$ROOT/app/build.gradle"
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Configure Android release signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD"
+          KS="$PROJECT_DIR/release-keystore.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
+          chmod 600 "$KS"
+          ALIAS="$(keytool -list -v -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+          test -n "$ALIAS"
+          {
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ALIAS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build V76 release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
+
+      - name: Verify signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
+          echo "$BADGING" | grep -Fq "versionCode='76'"
+          echo "$BADGING" | grep -Fq "versionName='1.76.0-secure-loan-deletion'"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy-firebase:
+    name: Deploy V76 Web Admin, Firestore Rules and Cloud Functions
+    needs: build-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Extract and validate Firebase source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/$SOURCE_ZIP"
+          test -s "$ZIP"
+          DEST="$RUNNER_TEMP/yb-v76-firebase"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          test -n "$ROOT"
+          node --check "$ROOT/web-admin/app.js"
+          node --check "$ROOT/functions/index.js"
+          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$ROOT/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$ROOT/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting public must be web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Firebase project mismatch');"
+          echo "FIREBASE_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Authenticate Firebase
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+          chmod 600 "$CREDENTIALS"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
+
+      - name: Install Firebase CLI and function dependencies
+        run: |
+          npm install --global firebase-tools
+          npm --prefix "$FIREBASE_ROOT/functions" install --omit=dev
+
+      - name: Deploy V76 Hosting, Firestore Rules and Cloud Functions
+        working-directory: ${{ env.FIREBASE_ROOT }}
+        run: firebase deploy --only hosting,firestore:rules,functions --project "$FIREBASE_PROJECT" --non-interactive
