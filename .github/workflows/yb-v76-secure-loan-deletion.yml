@@ -56,12 +56,11 @@ jobs:
           test -s "$ROOT/functions/index.js"
           node --check "$ROOT/web-admin/app.js"
           node --check "$ROOT/functions/index.js"
-          grep -Fq 'deleteLoanSecurely' "$ROOT/functions/index.js"
-          grep -Fq 'deleteLoanSecurely' "$ROOT/web-admin/app.js"
-          grep -Fq 'deleteLoanSecurely' "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          ! grep -Fq 'deleteLoanSecurely' "$ROOT/web-admin/app.js"
+          ! grep -Fq 'getHttpsCallable("deleteLoanSecurely")' "$ROOT/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'yb_loan_deletion_tombstones' "$ROOT/firestore.rules"
-          grep -Eq 'versionCode[[:space:]]+76' "$ROOT/app/build.gradle"
-          grep -Fq "versionName '1.76.0-secure-loan-deletion'" "$ROOT/app/build.gradle"
+          grep -Eq 'versionCode[[:space:]]+77' "$ROOT/app/build.gradle"
+          grep -Fq "versionName '1.77.0-secure-loan-deletion-free'" "$ROOT/app/build.gradle"
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
 
       - name: Install Android SDK packages
@@ -87,7 +86,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Build V76 release APK
+      - name: Build Android release APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: gradle --no-daemon clean :app:assembleRelease --stacktrace
 
@@ -100,18 +99,18 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
-          echo "$BADGING" | grep -Fq "versionCode='76'"
-          echo "$BADGING" | grep -Fq "versionName='1.76.0-secure-loan-deletion'"
+          echo "$BADGING" | grep -Fq "versionCode='77'"
+          echo "$BADGING" | grep -Fq "versionName='1.77.0-secure-loan-deletion-free'"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: YOUNGEST-BUSINESS-V76-SECURE-LOAN-DELETION-APK
+          name: YOUNGEST-BUSINESS-V77-SECURE-LOAN-DELETION-FREE-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
   deploy-firebase:
-    name: Deploy V76 Web Admin, Firestore Rules and Cloud Functions
+    name: Deploy Web Admin and Firestore Rules only
     needs: build-android
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -150,11 +149,9 @@ jobs:
           chmod 600 "$CREDENTIALS"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
 
-      - name: Install Firebase CLI and function dependencies
-        run: |
-          npm install --global firebase-tools
-          npm --prefix "$FIREBASE_ROOT/functions" install --omit=dev
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
 
-      - name: Deploy V76 Hosting, Firestore Rules and Cloud Functions
+      - name: Deploy Hosting and Firestore Rules only
         working-directory: ${{ env.FIREBASE_ROOT }}
-        run: firebase deploy --only hosting,firestore:rules,functions --project "$FIREBASE_PROJECT" --non-interactive
+        run: firebase deploy --only hosting,firestore:rules --project "$FIREBASE_PROJECT" --non-interactive
