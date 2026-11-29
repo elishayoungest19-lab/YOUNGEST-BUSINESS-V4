@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V73 - REPAYMENT ACCOUNTING
+name: YOUNGEST'S BUSINESS V73.1 - INDIVIDUAL COLLECTION FIX
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip'
+      - 'YOUNGEST-BUSINESS-V73-ENCaissement-REFERENCES-COURTES-FIX.zip'
       - '.github/workflows/yb-v73-repayment-accounting.yml'
 
 permissions:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build and verify V73 Android APK
+    name: Build V73.1 Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -36,7 +36,6 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        shell: bash
         run: |
           set -euo pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
@@ -46,17 +45,17 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Extract and verify V73 source ZIP
+      - name: Extract and verify V73.1 source
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip"
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-ENCaissement-REFERENCES-COURTES-FIX.zip"
 
-          if [ ! -s "$ZIP" ]; then
-            echo "::error::V73 source ZIP not found."
+          test -s "$ZIP" || {
+            echo "::error::V73.1 ZIP not found"
             exit 1
-          fi
+          }
 
           unzip -t "$ZIP"
 
@@ -64,13 +63,11 @@ jobs:
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
 
-          PROJECT_DIR="$(find "$DEST" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          PROJECT_DIR="$DEST/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE"
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Android Gradle project not found."
-            exit 1
-          fi
-
+          test -d "$PROJECT_DIR"
+          test -s "$PROJECT_DIR/settings.gradle"
+          test -s "$PROJECT_DIR/build.gradle"
           test -s "$PROJECT_DIR/app/build.gradle"
           test -s "$PROJECT_DIR/app/google-services.json"
           test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
@@ -88,16 +85,9 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          {
-            echo "## V73 source verification"
-            echo "- Source ZIP verified"
-            echo "- Android project found"
-            echo "- Web Admin files found"
-            echo "- JavaScript syntax OK"
-            echo "- Version: 1.73.0-repayment-accounting"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "V73.1 source verification successful" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Configure Android release signing
+      - name: Configure Android signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -106,20 +96,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64" || {
-            echo "::error::KEYSTORE_BASE64 missing"
-            exit 1
-          }
-
-          test -n "$KEYSTORE_PASSWORD" || {
-            echo "::error::KEYSTORE_PASSWORD missing"
-            exit 1
-          }
-
-          test -n "$KEY_PASSWORD" || {
-            echo "::error::KEY_PASSWORD missing"
-            exit 1
-          }
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
 
           KEYSTORE="$PROJECT_DIR/release-keystore.jks"
 
@@ -132,10 +111,7 @@ jobs:
             -storepass "$KEYSTORE_PASSWORD" 2>/dev/null |
             awk -F': ' '/^Alias name:/{print $2; exit}')"
 
-          test -n "$KEY_ALIAS" || {
-            echo "::error::Keystore alias not found"
-            exit 1
-          }
+          test -n "$KEY_ALIAS"
 
           {
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -143,47 +119,41 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Build V73 release APK
-        shell: bash
+      - name: Build release APK
         run: |
           set -euo pipefail
           gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleRelease --stacktrace
 
-      - name: Verify APK and signature
-        shell: bash
+      - name: Verify APK
         run: |
           set -euo pipefail
 
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
           test -s "$APK"
 
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
 
-          BADGING="$("$AAPT" dump badging "$APK")"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
 
           echo "$BADGING" | grep -Fq "versionCode='73'"
           echo "$BADGING" | grep -Fq "versionName='1.73.0-repayment-accounting'"
 
-          mkdir -p "$GITHUB_WORKSPACE/release-output"
+          mkdir -p release-output
 
-          cp "$APK" "$GITHUB_WORKSPACE/release-output/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING.apk"
+          cp "$APK" release-output/YOUNGEST-BUSINESS-V73.1.apk
+          sha256sum release-output/YOUNGEST-BUSINESS-V73.1.apk > release-output/SHA256SUMS.txt
 
-          sha256sum "$GITHUB_WORKSPACE/release-output/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING.apk" \
-            > "$GITHUB_WORKSPACE/release-output/SHA256SUMS.txt"
-
-      - name: Upload V73 signed APK
+      - name: Upload V73.1 APK
         uses: actions/upload-artifact@v4
         with:
-          name: YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-APK
+          name: YOUNGEST-BUSINESS-V73.1-APK
           path: release-output/*
           if-no-files-found: error
           retention-days: 30
 
   deploy-web:
-    name: Deploy V73 Web Admin
+    name: Deploy V73.1 Web Admin
     needs: build-android
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -197,12 +167,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Extract and validate V73 Web Admin
+      - name: Extract and validate Web Admin
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-INDIVIDUAL-COLLECTION.zip"
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V73-ENCaissement-REFERENCES-COURTES-FIX.zip"
 
           test -s "$ZIP"
 
@@ -210,9 +180,10 @@ jobs:
           mkdir -p "$DEST"
           unzip -q "$ZIP" -d "$DEST"
 
-          WEB_ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          WEB_ROOT="$DEST/YOUNGEST-BUSINESS-V73-REPAYMENT-ACCOUNTING-SOURCE"
 
-          test -n "$WEB_ROOT"
+          test -s "$WEB_ROOT/firebase.json"
+          test -s "$WEB_ROOT/.firebaserc"
           test -s "$WEB_ROOT/web-admin/index.html"
           test -s "$WEB_ROOT/web-admin/app.js"
           test -s "$WEB_ROOT/web-admin/styles.css"
@@ -222,37 +193,30 @@ jobs:
           WEB_ROOT="$WEB_ROOT" node -e '
           const fs = require("fs");
           const root = process.env.WEB_ROOT;
-
-          const firebase = JSON.parse(
-            fs.readFileSync(root + "/firebase.json", "utf8")
-          );
-
-          const project = JSON.parse(
-            fs.readFileSync(root + "/.firebaserc", "utf8")
-          );
+          const firebase = JSON.parse(fs.readFileSync(root + "/firebase.json", "utf8"));
+          const project = JSON.parse(fs.readFileSync(root + "/.firebaserc", "utf8"));
 
           if (firebase.hosting?.public !== "web-admin") {
-            throw new Error("Hosting public directory incorrect");
+            throw new Error("Incorrect Firebase Hosting directory");
           }
 
           if (project.projects?.default !== "youngestsbusiness") {
-            throw new Error("Firebase project incorrect");
+            throw new Error("Incorrect Firebase project");
           }
 
-          console.log("Firebase configuration verified successfully");
+          console.log("Firebase configuration verified");
           '
 
           echo "WEB_ROOT=$WEB_ROOT" >> "$GITHUB_ENV"
 
       - name: Authenticate Firebase
-        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
 
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || {
-            echo "::error::FIREBASE_SERVICE_ACCOUNT_JSON missing"
+            echo "::error::Firebase credentials missing"
             exit 1
           }
 
@@ -266,17 +230,15 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Deploy V73 Web Admin Hosting
+      - name: Deploy V73.1 Web Admin
         working-directory: ${{ env.WEB_ROOT }}
-        run: firebase deploy --only hosting --project youngestsbusiness --non-interactive
-
-      - name: Publish deployment summary
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
         run: |
-          {
-            echo "## V73 Web Admin deployment"
-            echo "- Status: $JOB_STATUS"
-            echo "- Firebase project: youngestsbusiness"
-          } >> "$GITHUB_STEP_SUMMARY"
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          echo "V73.1 Web Admin deployment status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
