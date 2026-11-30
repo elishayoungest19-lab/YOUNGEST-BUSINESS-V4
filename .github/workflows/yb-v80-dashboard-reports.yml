@@ -1,0 +1,233 @@
+name: YOUNGEST BUSINESS V80 - DASHBOARD & REPORTS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ==========================================
+  # JOB 1 : CONSTRUCTION DE L'APK ANDROID V80
+  # ==========================================
+  build-apk:
+    name: Build Android APK V80
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout GitHub Repository
+        uses: actions/checkout@v4
+
+      - name: Locate V80 Source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_ZIP=$(find . -maxdepth 4 -type f \
+            -name "YOUNGEST-BUSINESS-V80-DASHBOARD-REPORTS-SOURCE.zip" \
+            -print -quit)
+
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "ERROR: V80 SOURCE ZIP NOT FOUND"
+            exit 1
+          fi
+
+          echo "V80 SOURCE FOUND: $SOURCE_ZIP"
+
+          mkdir -p "$RUNNER_TEMP/yb-source"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-source"
+
+          PROJECT_DIR=$(find "$RUNNER_TEMP/yb-source" \
+            -type f -name "settings.gradle" \
+            -printf '%h\n' | head -n 1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: ANDROID PROJECT NOT FOUND"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK Packages
+        run: |
+          sdkmanager "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # ======================================
+      # SIGNATURE ANDROID
+      # ======================================
+      - name: Prepare Android Signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release-keystore.jks"
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE_PATH"
+
+          chmod 600 "$KEYSTORE_PATH"
+
+          KEY_ALIAS=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')
+
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "ERROR: KEYSTORE ALIAS NOT FOUND"
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+          } >> "$GITHUB_ENV"
+
+      # ======================================
+      # BUILD APK RELEASE
+      # ======================================
+      - name: Build V80 Release APK
+        run: |
+          gradle -p "$PROJECT_DIR" \
+            --no-daemon \
+            clean \
+            :app:assembleRelease \
+            --stacktrace
+
+      - name: Verify V80 Version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          grep -q 'versionCode 80' \
+            "$PROJECT_DIR/app/build.gradle"
+
+          grep -q "versionName '1.80.0-dashboard-finance-responsive'" \
+            "$PROJECT_DIR/app/build.gradle"
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
+          test -s "$APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify --verbose "$APK"
+
+          echo "V80 APK VERIFIED"
+
+      - name: Upload V80 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V80-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+  # ==========================================
+  # JOB 2 : DEPLOIEMENT WEB ADMIN V80
+  # ==========================================
+  deploy-web-admin:
+    name: Deploy Web Admin V80
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout GitHub Repository
+        uses: actions/checkout@v4
+
+      - name: Locate V80 Source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_ZIP=$(find . -maxdepth 4 -type f \
+            -name "YOUNGEST-BUSINESS-V80-DASHBOARD-REPORTS-SOURCE.zip" \
+            -print -quit)
+
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "ERROR: V80 SOURCE ZIP NOT FOUND"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/yb-source"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-source"
+
+          FIREBASE_DIR=$(find "$RUNNER_TEMP/yb-source" \
+            -type f -name "firebase.json" \
+            -printf '%h\n' | head -n 1)
+
+          if [ -z "$FIREBASE_DIR" ]; then
+            echo "ERROR: FIREBASE CONFIGURATION NOT FOUND"
+            exit 1
+          fi
+
+          echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      # ======================================
+      # FIREBASE AUTHENTICATION
+      # ======================================
+      - name: Authenticate Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
+            > "$RUNNER_TEMP/firebase-service-account.json"
+
+          chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" \
+            >> "$GITHUB_ENV"
+
+      # ======================================
+      # HOSTING ONLY
+      # ======================================
+      - name: Deploy Firebase Hosting Only
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$FIREBASE_DIR"
+
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+          echo "V80 WEB ADMIN HOSTING DEPLOYED"
