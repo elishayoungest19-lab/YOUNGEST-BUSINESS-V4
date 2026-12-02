@@ -1,0 +1,199 @@
+name: YOUNGEST'S BUSINESS V82 - NETTOYAGE DES PRETS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ==========================================
+  # JOB 1 : COMPILATION DE L'APPLICATION ANDROID
+  # ==========================================
+
+  build-apk:
+    name: Build APK Android V82
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Verify V82 source ZIP
+        run: |
+          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "ERREUR : Archive V82 introuvable à la racine du dépôt."
+            exit 1
+          fi
+
+          echo "Archive V82 trouvée."
+          unzip -t "$ZIP_NAME"
+
+      - name: Extract V82 source
+        run: |
+          unzip -q "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" -d v82-source
+
+          PROJECT_DIR="v82-source/YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERREUR : app/build.gradle introuvable."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Verify application version
+        run: |
+          grep -n "versionCode 82" "$PROJECT_DIR/app/build.gradle"
+          grep -n "versionName '1.82.0-loans-allowlist-journal-spacing'" "$PROJECT_DIR/app/build.gradle"
+
+      - name: Decode Android signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ERREUR : Secret KEYSTORE_BASE64 manquant."
+            exit 1
+          fi
+
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/yb-release.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/yb-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+
+          ./gradlew --no-daemon clean assembleRelease \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias=youngestsbusiness \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+      - name: Verify APK signature
+        run: |
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -name "*.apk" | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERREUR : APK introuvable."
+            exit 1
+          fi
+
+          if [ -z "${{ secrets.KEYSTORE_PASSWORD }}" ]; then
+            echo "ERREUR : Mot de passe du keystore manquant."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+
+          "$APKSIGNER" verify --verbose "$APK"
+
+          mkdir -p release
+          cp "$APK" release/YOUNGEST-BUSINESS-V82.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YOUNGEST-BUSINESS-V82-APK
+          path: release/YOUNGEST-BUSINESS-V82.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # ==========================================
+  # JOB 2 : DEPLOIEMENT WEB ADMIN FIREBASE
+  # ==========================================
+
+  deploy-web:
+    name: Deploy Web Admin V82
+    runs-on: ubuntu-latest
+    needs: build-apk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools
+
+      - name: Verify V82 source ZIP
+        run: |
+          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "ERREUR : Archive V82 introuvable."
+            exit 1
+          fi
+
+          unzip -t "$ZIP_NAME"
+
+      - name: Extract V82 Web Admin
+        run: |
+          unzip -q "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" -d v82-source
+
+          PROJECT_DIR="v82-source/YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE"
+
+          if [ ! -f "$PROJECT_DIR/web-admin/index.html" ]; then
+            echo "ERREUR : web-admin/index.html introuvable."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/firebase.json" ]; then
+            echo "ERREUR : firebase.json introuvable."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Verify Web Admin JavaScript
+        run: |
+          node --check "$PROJECT_DIR/web-admin/app.js"
+
+      - name: Deploy Firebase Hosting
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "ERREUR : Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant."
+            exit 1
+          fi
+
+          echo "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
+
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
+          cd "$PROJECT_DIR"
+
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+      - name: Deployment summary
+        run: |
+          echo "V82 : Déploiement Web Admin terminé."
+          echo "Projet Firebase : youngestsbusiness"
