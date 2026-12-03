@@ -1,3 +1,4 @@
+
 name: YOUNGEST'S BUSINESS V82 - NETTOYAGE DES PRETS
 
 on:
@@ -27,42 +28,45 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # CORRECTION DU PROBLEME ANDROID SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
 
       - name: Verify V82 source ZIP
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+          ZIP="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
 
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "ERREUR : ZIP V82 introuvable."
+          if [ ! -f "$ZIP" ]; then
+            echo "ERREUR : Archive V82 introuvable à la racine."
             exit 1
           fi
 
-          unzip -t "$ZIP_NAME"
+          unzip -t "$ZIP"
 
           echo "Archive V82 valide."
 
-      - name: Extract V82 source
-        run: |
-          set -e
+      # Détection par settings.gradle
+      # et non par gradlew qui est absent du ZIP.
 
-          mkdir -p v82-source
+      - name: Extract V82 source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/yb-v82-source"
 
           unzip -q \
             "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" \
-            -d v82-source
+            -d "$RUNNER_TEMP/yb-v82-source"
 
-          PROJECT_DIR=$(find v82-source \
-            -name gradlew -type f -printf '%h\n' | head -n 1)
+          PROJECT_DIR=$(find "$RUNNER_TEMP/yb-v82-source" \
+            -type f -name settings.gradle \
+            -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERREUR : Projet Android introuvable."
+            echo "ERREUR : settings.gradle introuvable."
             exit 1
           fi
 
@@ -73,92 +77,130 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Projet détecté : $PROJECT_DIR"
+          echo "Projet Android détecté : $PROJECT_DIR"
 
       - name: Verify application version
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          grep -q "versionCode 82" \
+          grep -q 'versionCode 82' \
             "$PROJECT_DIR/app/build.gradle"
 
-          grep -q "1.82.0-loans-allowlist-journal-spacing" \
+          grep -q "versionName '1.82.0-loans-allowlist-journal-spacing'" \
             "$PROJECT_DIR/app/build.gradle"
 
-          echo "Version V82 confirmée."
+          echo "Version Android V82 confirmée."
 
-      - name: Decode Android signing keystore
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # Signature Android : récupération automatique
+      # de l'alias réel depuis le keystore.
+
+      - name: Prepare Android signing
+        shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          set -e
-
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERREUR : KEYSTORE_BASE64 manquant."
-            exit 1
-          fi
-
-          echo "$KEYSTORE_BASE64" \
-            | base64 --decode \
-            > "$RUNNER_TEMP/yb-release.keystore"
-
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/yb-release.keystore" \
-            >> "$GITHUB_ENV"
-
-      - name: Build signed Android APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -e
+          set -euo pipefail
 
-          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "ERREUR : Secrets de signature manquants."
+          test -n "$KEYSTORE_BASE64" || {
+            echo "ERREUR : KEYSTORE_BASE64 manquant."
             exit 1
-          fi
+          }
 
-          chmod +x ./gradlew
+          test -n "$KEYSTORE_PASSWORD" || {
+            echo "ERREUR : KEYSTORE_PASSWORD manquant."
+            exit 1
+          }
 
-          ./gradlew --no-daemon clean assembleRelease \
-            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
-            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias=youngestsbusiness \
-            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+          test -n "$KEY_PASSWORD" || {
+            echo "ERREUR : KEY_PASSWORD manquant."
+            exit 1
+          }
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release-keystore.jks"
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE_PATH"
+
+          chmod 600 "$KEYSTORE_PATH"
+
+          KEY_ALIAS=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')
+
+          test -n "$KEY_ALIAS" || {
+            echo "ERREUR : Alias du keystore introuvable."
+            exit 1
+          }
+
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+          } >> "$GITHUB_ENV"
+
+          echo "Keystore et alias détectés."
+
+      # Pas de ./gradlew : le ZIP n'en contient pas.
+      # Gradle 8.9 est exécuté directement.
+
+      - name: Build signed Android APK V82
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gradle -p "$PROJECT_DIR" \
+            --no-daemon \
+            clean \
+            :app:assembleRelease \
+            --stacktrace
 
       - name: Verify APK and signature
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -name "*.apk" -type f | head -n 1)
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
 
-          if [ -z "$APK" ]; then
-            echo "ERREUR : APK non généré."
+          if [ ! -s "$APK" ]; then
+            echo "ERREUR : APK V82 introuvable."
             exit 1
           fi
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
-            -name apksigner -type f | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
 
-          if [ -z "$APKSIGNER" ]; then
+          if [ ! -x "$APKSIGNER" ]; then
             echo "ERREUR : apksigner introuvable."
             exit 1
           fi
 
           "$APKSIGNER" verify --verbose "$APK"
 
-          mkdir -p release
-
-          cp "$APK" release/YOUNGEST-BUSINESS-V82.apk
-
           echo "APK V82 signé et vérifié."
 
-      - name: Upload APK artifact
+      - name: Upload V82 APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V82-APK
-          path: release/YOUNGEST-BUSINESS-V82.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -166,7 +208,7 @@ jobs:
   # JOB 2 : DEPLOIEMENT WEB ADMIN FIREBASE
   # ==========================================
 
-  deploy-web:
+  deploy-web-admin:
     name: Deploy Web Admin V82
     runs-on: ubuntu-latest
     needs: build-apk
@@ -176,101 +218,103 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Locate and extract V82 source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERREUR : ZIP V82 introuvable."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/yb-v82-source"
+
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/yb-v82-source"
+
+          FIREBASE_DIR=$(find "$RUNNER_TEMP/yb-v82-source" \
+            -type f -name firebase.json \
+            -printf '%h\n' | head -n 1)
+
+          if [ -z "$FIREBASE_DIR" ]; then
+            echo "ERREUR : firebase.json introuvable."
+            exit 1
+          fi
+
+          if [ ! -f "$FIREBASE_DIR/web-admin/index.html" ]; then
+            echo "ERREUR : Web Admin introuvable."
+            exit 1
+          fi
+
+          if [ ! -f "$FIREBASE_DIR/web-admin/app.js" ]; then
+            echo "ERREUR : app.js introuvable."
+            exit 1
+          fi
+
+          echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
+
+          echo "Web Admin V82 détecté."
+
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Install Firebase CLI
-        run: npm install -g firebase-tools
-
-      - name: Verify V82 source ZIP
-        run: |
-          set -e
-
-          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
-
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "ERREUR : ZIP V82 introuvable."
-            exit 1
-          fi
-
-          unzip -t "$ZIP_NAME"
-
-      - name: Extract V82 Web Admin
-        run: |
-          set -e
-
-          mkdir -p v82-source
-
-          unzip -q \
-            "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" \
-            -d v82-source
-
-          PROJECT_DIR=$(find v82-source \
-            -name firebase.json -type f -printf '%h\n' | head -n 1)
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERREUR : firebase.json introuvable."
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/web-admin/index.html" ]; then
-            echo "ERREUR : Web Admin V82 introuvable."
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/web-admin/app.js" ]; then
-            echo "ERREUR : app.js introuvable."
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Web Admin V82 détecté."
+        run: npm install --global firebase-tools
 
       - name: Verify Web Admin JavaScript
         run: |
-          set -e
+          set -euo pipefail
 
-          node --check "$PROJECT_DIR/web-admin/app.js"
+          node --check "$FIREBASE_DIR/web-admin/app.js"
 
-          echo "JavaScript valide."
+          echo "JavaScript Web Admin valide."
 
-      - name: Verify Firebase configuration
+      - name: Verify Firebase Hosting configuration
         run: |
-          set -e
+          set -euo pipefail
 
           node -e '
           const fs = require("fs");
-          const config = JSON.parse(
-            fs.readFileSync(process.env.PROJECT_DIR + "/firebase.json", "utf8")
-          );
+          const path = process.env.FIREBASE_DIR + "/firebase.json";
+          const config = JSON.parse(fs.readFileSync(path, "utf8"));
 
-          if (!config.hosting) {
-            throw new Error("Configuration Hosting absente.");
+          if (!config.hosting || config.hosting.public !== "web-admin") {
+            throw new Error("Configuration Hosting V82 incorrecte.");
           }
 
-          console.log("Configuration Hosting détectée.");
+          console.log("Firebase Hosting : web-admin confirmé.");
           '
 
-      - name: Deploy Firebase Hosting
+      - name: Authenticate Firebase
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
-          set -e
+          set -euo pipefail
 
           if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
             echo "ERREUR : Secret Firebase manquant."
             exit 1
           fi
 
-          echo "$FIREBASE_SERVICE_ACCOUNT_JSON" \
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
             > "$RUNNER_TEMP/firebase-service-account.json"
 
-          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+          chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
 
-          cd "$PROJECT_DIR"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" \
+            >> "$GITHUB_ENV"
+
+      - name: Deploy Firebase Hosting only
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$FIREBASE_DIR"
 
           firebase deploy \
             --only hosting \
@@ -282,8 +326,7 @@ jobs:
         run: |
           echo "======================================"
           echo "YOUNGEST'S BUSINESS V82"
-          echo "BUILD APK : OK"
-          echo "WEB ADMIN : DEPLOYMENT OK"
+          echo "ANDROID APK : BUILD SUCCESS"
+          echo "WEB ADMIN : DEPLOYMENT SUCCESS"
           echo "FIREBASE : youngestsbusiness"
           echo "======================================"
-          
