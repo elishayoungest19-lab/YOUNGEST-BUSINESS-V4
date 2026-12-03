@@ -1,4 +1,3 @@
-
 name: YOUNGEST'S BUSINESS V82 - NETTOYAGE DES PRETS
 
 on:
@@ -9,15 +8,16 @@ permissions:
 
 jobs:
 
-  # =========================================
-  # JOB 1 : BUILD APK ANDROID V82
-  # =========================================
+  # ==========================================
+  # JOB 1 : COMPILATION APK ANDROID V82
+  # ==========================================
 
   build-apk:
     name: Build Android APK V82
     runs-on: ubuntu-latest
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -27,33 +27,47 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # CORRECTION DU PROBLEME ANDROID SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
-      - name: Verify V82 source archive
+      - name: Verify V82 source ZIP
         run: |
           set -e
 
-          ZIP="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERREUR : Archive V82 introuvable à la racine."
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "ERREUR : ZIP V82 introuvable."
             exit 1
           fi
 
-          unzip -t "$ZIP"
+          unzip -t "$ZIP_NAME"
+
+          echo "Archive V82 valide."
 
       - name: Extract V82 source
         run: |
           set -e
 
           mkdir -p v82-source
-          unzip -q "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" -d v82-source
 
-          PROJECT_DIR=$(find v82-source -name gradlew -type f -printf '%h\n' | head -n 1)
+          unzip -q \
+            "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" \
+            -d v82-source
+
+          PROJECT_DIR=$(find v82-source \
+            -name gradlew -type f -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERREUR : Projet Android introuvable."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERREUR : app/build.gradle introuvable."
             exit 1
           fi
 
@@ -65,25 +79,31 @@ jobs:
         run: |
           set -e
 
-          grep -q "versionCode 82" "$PROJECT_DIR/app/build.gradle"
-          grep -q "1.82.0-loans-allowlist-journal-spacing" "$PROJECT_DIR/app/build.gradle"
+          grep -q "versionCode 82" \
+            "$PROJECT_DIR/app/build.gradle"
 
-          echo "Version Android V82 confirmée."
+          grep -q "1.82.0-loans-allowlist-journal-spacing" \
+            "$PROJECT_DIR/app/build.gradle"
 
-      - name: Decode Android keystore
+          echo "Version V82 confirmée."
+
+      - name: Decode Android signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -e
 
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERREUR : Secret KEYSTORE_BASE64 manquant."
+            echo "ERREUR : KEYSTORE_BASE64 manquant."
             exit 1
           fi
 
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/yb-release.keystore"
+          echo "$KEYSTORE_BASE64" \
+            | base64 --decode \
+            > "$RUNNER_TEMP/yb-release.keystore"
 
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/yb-release.keystore" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/yb-release.keystore" \
+            >> "$GITHUB_ENV"
 
       - name: Build signed Android APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -129,6 +149,7 @@ jobs:
           "$APKSIGNER" verify --verbose "$APK"
 
           mkdir -p release
+
           cp "$APK" release/YOUNGEST-BUSINESS-V82.apk
 
           echo "APK V82 signé et vérifié."
@@ -141,9 +162,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # =========================================
+  # ==========================================
   # JOB 2 : DEPLOIEMENT WEB ADMIN FIREBASE
-  # =========================================
+  # ==========================================
 
   deploy-web:
     name: Deploy Web Admin V82
@@ -151,6 +172,7 @@ jobs:
     needs: build-apk
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -162,21 +184,31 @@ jobs:
       - name: Install Firebase CLI
         run: npm install -g firebase-tools
 
-      - name: Verify and extract V82 source
+      - name: Verify V82 source ZIP
         run: |
           set -e
 
-          ZIP="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
+          ZIP_NAME="YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip"
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERREUR : Archive V82 introuvable."
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "ERREUR : ZIP V82 introuvable."
             exit 1
           fi
 
-          mkdir -p v82-source
-          unzip -q "$ZIP" -d v82-source
+          unzip -t "$ZIP_NAME"
 
-          PROJECT_DIR=$(find v82-source -name firebase.json -type f -printf '%h\n' | head -n 1)
+      - name: Extract V82 Web Admin
+        run: |
+          set -e
+
+          mkdir -p v82-source
+
+          unzip -q \
+            "YOUNGEST-BUSINESS-V82-NETTOYAGE-PRETS-SOURCE.zip" \
+            -d v82-source
+
+          PROJECT_DIR=$(find v82-source \
+            -name firebase.json -type f -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERREUR : firebase.json introuvable."
@@ -188,7 +220,14 @@ jobs:
             exit 1
           fi
 
+          if [ ! -f "$PROJECT_DIR/web-admin/app.js" ]; then
+            echo "ERREUR : app.js introuvable."
+            exit 1
+          fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Web Admin V82 détecté."
 
       - name: Verify Web Admin JavaScript
         run: |
@@ -196,18 +235,23 @@ jobs:
 
           node --check "$PROJECT_DIR/web-admin/app.js"
 
-          echo "JavaScript vérifié."
+          echo "JavaScript valide."
 
-      - name: Verify Firebase Hosting configuration
+      - name: Verify Firebase configuration
         run: |
           set -e
 
           node -e '
-          const config = require(process.env.PROJECT_DIR + "/firebase.json");
+          const fs = require("fs");
+          const config = JSON.parse(
+            fs.readFileSync(process.env.PROJECT_DIR + "/firebase.json", "utf8")
+          );
+
           if (!config.hosting) {
-            throw new Error("Configuration Hosting absente");
+            throw new Error("Configuration Hosting absente.");
           }
-          console.log("Configuration Firebase Hosting détectée.");
+
+          console.log("Configuration Hosting détectée.");
           '
 
       - name: Deploy Firebase Hosting
@@ -238,6 +282,8 @@ jobs:
         run: |
           echo "======================================"
           echo "YOUNGEST'S BUSINESS V82"
-          echo "Déploiement Web Admin réussi."
-          echo "Projet Firebase : youngestsbusiness"
+          echo "BUILD APK : OK"
+          echo "WEB ADMIN : DEPLOYMENT OK"
+          echo "FIREBASE : youngestsbusiness"
           echo "======================================"
+          
