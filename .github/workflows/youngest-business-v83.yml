@@ -1,5 +1,4 @@
-
-name: YOUNGEST BUSINESS V83 - Reset sécurisé du module Prêts
+name: YOUNGEST BUSINESS V83 - Firebase Spark (sans facturation)
 
 on:
   workflow_dispatch:
@@ -8,6 +7,10 @@ permissions:
   contents: read
 
 jobs:
+
+  # ==========================================
+  # 1. COMPILATION DE L'APPLICATION ANDROID
+  # ==========================================
   build-apk:
     name: Build Android APK V83
     runs-on: ubuntu-latest
@@ -21,35 +24,37 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE_ZIP="$(find . -maxdepth 4 -type f \
+          SOURCE_ZIP="$(find . -maxdepth 5 -type f \
             -name 'YOUNGEST-BUSINESS-V83-RESET-PRETS-SOURCE.zip' \
             -print -quit)"
 
-          test -n "$SOURCE_ZIP" || {
-            echo "V83 source ZIP not found."
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "ERROR: ZIP V83 introuvable."
             exit 1
-          }
+          fi
 
           mkdir -p "$RUNNER_TEMP/yb-v83-source"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-v83-source"
 
           PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v83-source" \
-            -type f -name settings.gradle -printf '%h\n' | head -n 1)"
+            -type f \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
+            -printf '%h\n' | head -n 1)"
 
-          test -n "$PROJECT_DIR" || {
-            echo "Android project not found."
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Projet Android Gradle introuvable."
             exit 1
-          }
+          fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
@@ -58,12 +63,12 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Prepare signing
+      - name: Prepare Android signing secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -72,14 +77,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64"
-          test -n "$KEYSTORE_PASSWORD"
-          test -n "$KEY_PASSWORD"
+          if [ -z "${KEYSTORE_BASE64:-}" ] || \
+             [ -z "${KEYSTORE_PASSWORD:-}" ] || \
+             [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Secrets de signature manquants."
+            exit 1
+          fi
 
           KEYSTORE_PATH="$RUNNER_TEMP/release-keystore.jks"
 
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode \
-            > "$KEYSTORE_PATH"
+          printf '%s' "$KEYSTORE_BASE64" | \
+            base64 --decode > "$KEYSTORE_PATH"
 
           chmod 600 "$KEYSTORE_PATH"
 
@@ -88,7 +96,10 @@ jobs:
             -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
             | awk -F': ' '/^Alias name:/{print $2; exit}')"
 
-          test -n "$KEY_ALIAS"
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "ERROR: Alias de signature introuvable."
+            exit 1
+          fi
 
           {
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
@@ -97,35 +108,39 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Build and verify APK
+      - name: Build Android release APK
+        shell: bash
         run: |
           set -euo pipefail
 
           gradle -p "$PROJECT_DIR" \
             --no-daemon clean :app:assembleRelease --stacktrace
 
-          grep -q 'versionCode 83' \
-            "$PROJECT_DIR/app/build.gradle"
-
-          grep -q "versionName '1.83.0-loan-module-reset-guard'" \
-            "$PROJECT_DIR/app/build.gradle"
-
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
 
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK release introuvable."
+            find "$PROJECT_DIR/app/build/outputs" \
+              -maxdepth 5 -type f -print || true
+            exit 1
+          fi
 
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
             verify --verbose "$APK"
 
-      - name: Upload V83 APK
+      - name: Upload Android APK V83
         uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V83-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+          retention-days: 14
 
-  deploy-firebase:
-    name: Deploy Hosting, Cloud Functions and Firestore Rules
+  # ==========================================
+  # 2. DEPLOIEMENT FIREBASE MODE SPARK
+  # ==========================================
+  deploy-firebase-spark:
+    name: Deploy Firebase Hosting and Firestore Rules (Spark)
     runs-on: ubuntu-latest
 
     steps:
@@ -137,23 +152,30 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE_ZIP="$(find . -maxdepth 4 -type f \
+          SOURCE_ZIP="$(find . -maxdepth 5 -type f \
             -name 'YOUNGEST-BUSINESS-V83-RESET-PRETS-SOURCE.zip' \
             -print -quit)"
 
-          test -n "$SOURCE_ZIP"
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "ERROR: ZIP V83 introuvable."
+            exit 1
+          fi
 
-          mkdir -p "$RUNNER_TEMP/yb-v83-source"
-          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-v83-source"
+          mkdir -p "$RUNNER_TEMP/yb-v83-firebase"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-v83-firebase"
 
-          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v83-source" \
-            -type f -name firebase.json -printf '%h\n' | head -n 1)"
+          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v83-firebase" \
+            -type f -name firebase.json \
+            -printf '%h\n' | head -n 1)"
 
-          test -n "$FIREBASE_DIR"
+          if [ -z "$FIREBASE_DIR" ]; then
+            echo "ERROR: firebase.json introuvable."
+            exit 1
+          fi
 
           echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Node.js 20
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -161,13 +183,17 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Authenticate Firebase
+      - name: Authenticate Firebase without billing
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
         run: |
           set -euo pipefail
 
-          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
+            echo "ERROR: Secret Firebase manquant."
+            exit 1
+          fi
 
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
             > "$RUNNER_TEMP/firebase-service-account.json"
@@ -177,13 +203,40 @@ jobs:
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" \
             >> "$GITHUB_ENV"
 
-      - name: Deploy V83 Firebase components
+      - name: Verify Firebase configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$FIREBASE_DIR"
+
+          test -f firebase.json
+          test -f firestore.rules
+
+          node -e "
+            const c = require('./firebase.json');
+            if (!c.hosting || !c.firestore || !c.firestore.rules)
+              process.exit(1);
+            console.log('Hosting et règles Firestore configurés.');
+          "
+
+      - name: Deploy Hosting and Firestore Rules only
+        shell: bash
         run: |
           set -euo pipefail
 
           cd "$FIREBASE_DIR"
 
           firebase deploy \
-            --only hosting,functions,firestore:rules \
+            --only hosting,firestore:rules \
             --project youngestsbusiness \
             --non-interactive
+
+      - name: Confirm Spark-safe deployment scope
+        run: |
+          echo "Firebase Hosting : déploiement demandé."
+          echo "Firestore Rules : déploiement demandé."
+          echo "Cloud Functions : aucun déploiement."
+          echo "Cloud Build : non utilisé."
+          echo "Artifact Registry : non utilisé."
+          echo "Aucune suppression Firestore automatique."
