@@ -1,4 +1,4 @@
-name: YOUNGEST BUSINESS V87 - Correction Sync Clients (Spark)
+name: YOUNGEST BUSINESS V87 - Suppression sécurisée Web + Android (Spark)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,6 @@ jobs:
   build-android:
     name: Build APK Android V87
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,12 +19,11 @@ jobs:
         run: |
           set -euo pipefail
           ZIP_PATH="$(find . -maxdepth 6 -type f -name 'YOUNGEST-BUSINESS-V87-CORRECTION-SYNC-CLIENTS-SOURCE.zip' -print -quit)"
-          test -n "$ZIP_PATH" || { echo '::error::ZIP V87 introuvable'; exit 1; }
+          test -n "$ZIP_PATH" || { echo '::error::ZIP V87 introuvable dans le dépôt.'; exit 1; }
           mkdir -p "$RUNNER_TEMP/yb-v87"
           unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v87"
           PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v87" -type f -name settings.gradle -print -quit | xargs -r dirname)"
-          test -n "$PROJECT_DIR"
-          test -s "$PROJECT_DIR/app/build.gradle"
+          test -n "$PROJECT_DIR" && test -s "$PROJECT_DIR/app/build.gradle"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java 17
@@ -66,14 +64,14 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64:-}"
-          test -n "${KEYSTORE_PASSWORD:-}"
-          test -n "${KEY_PASSWORD:-}"
+          test -n "${KEYSTORE_BASE64:-}" || { echo '::error::Secret KEYSTORE_BASE64 manquant.'; exit 1; }
+          test -n "${KEYSTORE_PASSWORD:-}" || { echo '::error::Secret KEYSTORE_PASSWORD manquant.'; exit 1; }
+          test -n "${KEY_PASSWORD:-}" || { echo '::error::Secret KEY_PASSWORD manquant.'; exit 1; }
           KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
           KEY_ALIAS="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$KEY_ALIAS"
+          test -n "$KEY_ALIAS" || { echo '::error::Alias introuvable dans le keystore.'; exit 1; }
           {
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -109,7 +107,6 @@ jobs:
     name: Deploy Web Admin and Firestore Rules (Spark)
     needs: build-android
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -141,7 +138,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}"
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || { echo '::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant.'; exit 1; }
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
           chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
@@ -151,4 +148,4 @@ jobs:
         run: firebase deploy --only hosting,firestore:rules --project youngestsbusiness --non-interactive
 
       - name: Confirm Spark scope
-        run: echo 'V87 : Hosting + règles Firestore uniquement. Aucune Cloud Function ni ressource Blaze déployée.'
+        run: "echo 'V87 : Hosting + règles Firestore uniquement. Aucune Cloud Function ni ressource Blaze déployée.'"
