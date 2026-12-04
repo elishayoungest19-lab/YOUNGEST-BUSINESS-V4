@@ -1,0 +1,90 @@
+name: YOUNGEST BUSINESS V85 - Gestion prêts et tableau de bord (Spark)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-firebase-spark:
+    name: Deploy Hosting and Firestore Rules (Spark)
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Récupération du dépôt
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Recherche et extraction du ZIP V85
+      - name: Locate and extract V85 source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_ZIP="$(find . -maxdepth 6 -type f \
+            -name 'YOUNGEST-BUSINESS-V85-GESTION-PRETS-SOURCE.zip' \
+            -print -quit)"
+
+          test -n "$SOURCE_ZIP" || {
+            echo 'ZIP V85 introuvable'
+            exit 1
+          }
+
+          mkdir -p "$RUNNER_TEMP/yb-v85"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/yb-v85"
+
+          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v85" \
+            -type f -name firebase.json -printf '%h\n' | head -n 1)"
+
+          test -n "$FIREBASE_DIR"
+          echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
+
+      # 3. Installation de Node.js
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 4. Installation Firebase CLI
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      # 5. Authentification Firebase
+      - name: Authenticate Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || {
+            echo 'Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant'
+            exit 1
+          }
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
+            > "$RUNNER_TEMP/firebase-service-account.json"
+
+          chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" \
+            >> "$GITHUB_ENV"
+
+      # 6. Déploiement Hosting et règles Firestore uniquement
+      - name: Deploy Hosting and Firestore Rules only (Spark)
+        run: |
+          set -euo pipefail
+          cd "$FIREBASE_DIR"
+
+          firebase deploy \
+            --only hosting,firestore:rules \
+            --project youngestsbusiness \
+            --non-interactive
+
+      # 7. Confirmation du périmètre
+      - name: Confirm Spark scope
+        run: |
+          echo 'Déploiement Hosting + règles Firestore uniquement.'
+          echo 'Aucune Cloud Function.'
+          echo 'Aucun service Blaze.'
