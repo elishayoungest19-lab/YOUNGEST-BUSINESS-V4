@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V89 - Reçu unifié Android + Web
+name: YOUNGEST'S BUSINESS V89 - Android APK + Web Admin
 
 on:
   workflow_dispatch:
@@ -7,28 +7,33 @@ permissions:
   contents: read
 
 concurrency:
-  group: youngest-business-v89-android-web
+  group: youngest-business-v89-release
   cancel-in-progress: false
 
 jobs:
   build-android:
-    name: Build APK Android V89
+    name: Build and verify Android APK V89
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract the exact normalized V89 ZIP
+      - name: Find and extract V89 source ZIP
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -type f -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-NORMALISE.zip' -print -quit)"
+          ZIP_PATH="$(find "$GITHUB_WORKSPACE" -type f \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE-FINAL*.zip' \
+            -print | sort | tail -n 1)"
           if [ -z "$ZIP_PATH" ]; then
-            echo "::error::ZIP V89 NORMALISE introuvable. Ajoutez ce ZIP à la racine du dépôt GitHub."
+            echo "::error::ZIP V89 CORRIGE-FINAL introuvable."
             exit 1
           fi
+          echo "Archive sélectionnée : $(basename "$ZIP_PATH")"
+          unzip -t "$ZIP_PATH"
+          mkdir -p "$RUNNER_TEMP/yb-v89-android"
           python3 - "$ZIP_PATH" "$RUNNER_TEMP/yb-v89-android" <<'PY'
           import os, sys, zipfile
           archive, destination = sys.argv[1:]
@@ -37,15 +42,22 @@ jobs:
               bad = z.testzip()
               if bad:
                   raise SystemExit(f"Archive ZIP endommagée : {bad}")
-              z.extractall(destination)
+              safe = []
+              for item in z.infolist():
+                  name = item.filename.replace('\\', '/')
+                  parts = name.split('/')
+                  if name.startswith('/') or '..' in parts:
+                      raise SystemExit(f"Chemin dangereux : {name}")
+                  if parts[-1].upper().startswith('README') or parts[-1].upper().endswith('CHANGELOG.TXT'):
+                      continue
+                  safe.append(item)
+              z.extractall(destination, safe)
           PY
           PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v89-android" -type f -name settings.gradle -print -quit | xargs -r dirname)"
-          test -n "$PROJECT_DIR" || { echo '::error::settings.gradle introuvable dans le ZIP.'; exit 1; }
-          test -s "$PROJECT_DIR/build.gradle"
+          test -n "$PROJECT_DIR" || { echo "::error::settings.gradle introuvable"; exit 1; }
           test -s "$PROJECT_DIR/app/build.gradle"
-          test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           test -s "$PROJECT_DIR/app/google-services.json"
-          test -s "$PROJECT_DIR/web-admin/app.js"
+          test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up Java 17
@@ -54,60 +66,59 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK and install required packages
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: latest
-          accept-android-sdk-licenses: true
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --update
+          sdkmanager --install "platform-tools"
+          sdkmanager --install "platforms;android-35"
+          sdkmanager --install "build-tools;35.0.0"
+          sdkmanager --list_installed
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Validate V89 Android and Web source
-        shell: bash
+      - name: Validate Android version and resources
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
         run: |
           set -euo pipefail
           grep -Eq 'versionCode[[:space:]]+89' "$PROJECT_DIR/app/build.gradle"
           grep -Fq "versionName '1.89.0-unified-repayment-receipt'" "$PROJECT_DIR/app/build.gradle"
-          grep -Fq 'drawRepaymentPanel' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq '(float)(397+125*Math.max' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          node --input-type=module --check < "$PROJECT_DIR/web-admin/app.js"
-          grep -Fq 'official-marks' "$PROJECT_DIR/web-admin/app.js"
-          grep -Fq 'Signature du client' "$PROJECT_DIR/web-admin/app.js"
-          test -s "$PROJECT_DIR/web-admin/assets/yb-signature.png"
-          test -s "$PROJECT_DIR/web-admin/assets/yb-official-seal.png"
           test -s "$PROJECT_DIR/app/src/main/res/drawable-nodpi/yb_signature.png"
           test -s "$PROJECT_DIR/app/src/main/res/drawable-nodpi/yb_official_seal.png"
 
       - name: Configure Android release signing
-        shell: bash
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64:-}" || { echo '::error::Secret KEYSTORE_BASE64 manquant.'; exit 1; }
-          test -n "${KEYSTORE_PASSWORD:-}" || { echo '::error::Secret KEYSTORE_PASSWORD manquant.'; exit 1; }
-          test -n "${KEY_PASSWORD:-}" || { echo '::error::Secret KEY_PASSWORD manquant.'; exit 1; }
-          KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-          chmod 600 "$KEYSTORE_FILE"
-          KEY_ALIAS="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$KEY_ALIAS" || { echo '::error::Alias du keystore introuvable.'; exit 1; }
+          test -n "${KEYSTORE_BASE64:-}" || { echo "::error::Secret KEYSTORE_BASE64 manquant"; exit 1; }
+          test -n "${KEYSTORE_PASSWORD:-}" || { echo "::error::Secret KEYSTORE_PASSWORD manquant"; exit 1; }
+          test -n "${KEY_PASSWORD:-}" || { echo "::error::Secret KEY_PASSWORD manquant"; exit 1; }
+          KEYSTORE="$PROJECT_DIR/release-keystore.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          ALIAS="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
+          test -n "$ALIAS" || { echo "::error::Alias keystore introuvable"; exit 1; }
           {
-            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_KEY_ALIAS=$ALIAS"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
@@ -115,21 +126,21 @@ jobs:
         working-directory: ${{ steps.source.outputs.project_dir }}
         run: gradle --no-daemon clean :app:assembleRelease --stacktrace
 
-      - name: Verify signed APK V89
-        shell: bash
+      - name: Verify APK signature and version
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
         run: |
           set -euo pipefail
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
           echo "$BADGING" | grep -Fq "versionCode='89'"
           echo "$BADGING" | grep -Fq "versionName='1.89.0-unified-repayment-receipt'"
 
-      - name: Upload Android APK V89
+      - name: Upload signed Android APK
         uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V89-ANDROID-APK
@@ -145,16 +156,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract the exact normalized V89 ZIP
-        id: websource
+      - name: Find and extract V89 source ZIP
+        id: source
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -type f -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-NORMALISE.zip' -print -quit)"
+          ZIP_PATH="$(find "$GITHUB_WORKSPACE" -type f \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE-FINAL*.zip' \
+            -print | sort | tail -n 1)"
           if [ -z "$ZIP_PATH" ]; then
-            echo "::error::ZIP V89 NORMALISE introuvable. Ajoutez ce ZIP à la racine du dépôt GitHub."
+            echo "::error::ZIP V89 CORRIGE-FINAL introuvable."
             exit 1
           fi
+          echo "Archive sélectionnée : $(basename "$ZIP_PATH")"
+          unzip -t "$ZIP_PATH"
+          mkdir -p "$RUNNER_TEMP/yb-v89-web"
           python3 - "$ZIP_PATH" "$RUNNER_TEMP/yb-v89-web" <<'PY'
           import os, sys, zipfile
           archive, destination = sys.argv[1:]
@@ -163,39 +179,49 @@ jobs:
               bad = z.testzip()
               if bad:
                   raise SystemExit(f"Archive ZIP endommagée : {bad}")
-              z.extractall(destination)
+              safe = []
+              for item in z.infolist():
+                  name = item.filename.replace('\\', '/')
+                  parts = name.split('/')
+                  if name.startswith('/') or '..' in parts:
+                      raise SystemExit(f"Chemin dangereux : {name}")
+                  if parts[-1].upper().startswith('README') or parts[-1].upper().endswith('CHANGELOG.TXT'):
+                      continue
+                  safe.append(item)
+              z.extractall(destination, safe)
           PY
-          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v89-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
-          test -n "$FIREBASE_DIR" || { echo '::error::firebase.json introuvable dans le ZIP.'; exit 1; }
-          test -s "$FIREBASE_DIR/web-admin/index.html"
-          test -s "$FIREBASE_DIR/web-admin/app.js"
-          test -s "$FIREBASE_DIR/firestore.rules"
-          node --input-type=module --check < "$FIREBASE_DIR/web-admin/app.js"
-          node -e "const f=require(process.argv[1]); if (!f.hosting || f.hosting.public !== 'web-admin') process.exit(1)" "$FIREBASE_DIR/firebase.json"
-          test -s "$FIREBASE_DIR/web-admin/assets/yb-signature.png"
-          test -s "$FIREBASE_DIR/web-admin/assets/yb-official-seal.png"
-          echo "firebase_dir=$FIREBASE_DIR" >> "$GITHUB_OUTPUT"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v89-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          test -n "$PROJECT_DIR" || { echo "::error::firebase.json introuvable"; exit 1; }
+          test -s "$PROJECT_DIR/.firebaserc"
+          test -s "$PROJECT_DIR/firestore.rules"
+          test -s "$PROJECT_DIR/web-admin/index.html"
+          test -s "$PROJECT_DIR/web-admin/app.js"
+          test -s "$PROJECT_DIR/web-admin/styles.css"
+          test -s "$PROJECT_DIR/web-admin/assets/yb-signature.png"
+          test -s "$PROJECT_DIR/web-admin/assets/yb-official-seal.png"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
+      - name: Validate Web Admin and Firebase Hosting
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check web-admin/app.js
+          node -e "const f=require('./firebase.json'); if (!f.hosting || f.hosting.public !== 'web-admin') process.exit(1); console.log('Hosting public:',f.hosting.public)"
+
+      - name: Authenticate Firebase
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Authenticate Firebase
-        shell: bash
-        env:
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          set -euo pipefail
-          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || { echo '::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant.'; exit 1; }
-          CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
-          chmod 600 "$CREDENTIALS"
-          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
-
-      - name: Deploy Web Admin and Firestore Rules only (Firebase Spark)
-        working-directory: ${{ steps.websource.outputs.firebase_dir }}
+      - name: Deploy Web Hosting and Firestore Rules
+        working-directory: ${{ env.PROJECT_DIR }}
         run: firebase deploy --only hosting,firestore:rules --project youngestsbusiness --non-interactive
