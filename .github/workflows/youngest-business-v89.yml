@@ -11,11 +11,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   build-android:
     name: Build APK Android V89
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -23,16 +26,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -maxdepth 6 -type f -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' -print -quit)"
-          test -n "$ZIP_PATH" || { echo '::error::ZIP V89 introuvable dans le dépôt.'; exit 1; }
+
+          ZIP_PATH="$(find . -type f \( \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE(1).zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+          \) -print -quit)"
+
+          test -n "$ZIP_PATH" || {
+            echo "::error::ZIP source V89 introuvable."
+            exit 1
+          }
+
+          echo "ZIP trouvé : $ZIP_PATH"
+
           unzip -t "$ZIP_PATH"
+
           mkdir -p "$RUNNER_TEMP/yb-v89"
+
           unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v89"
-          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v89" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+
+          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v89" \
+            -type f -name settings.gradle -print -quit | xargs -r dirname)"
+
           test -n "$PROJECT_DIR"
           test -s "$PROJECT_DIR/app/build.gradle"
           test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           test -s "$PROJECT_DIR/web-admin/app.js"
+          test -s "$PROJECT_DIR/firebase.json"
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java 17
@@ -45,22 +67,62 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Validate V89 source and version
+      - name: Correct and validate V89 source
         shell: bash
         run: |
           set -euo pipefail
-          node --check "$PROJECT_DIR/web-admin/app.js"
+
+          JAVA_FILE="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
+          python3 - "$JAVA_FILE" <<'PY'
+          import pathlib
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text(encoding="utf-8")
+
+          old = "float paid=0,total=0;"
+          new = "double paid=0,total=0;"
+
+          if old in source:
+              source = source.replace(old, new, 1)
+              path.write_text(source, encoding="utf-8")
+              print("Correction appliquée : float remplacé par double.")
+          elif new in source:
+              print("Correction déjà présente.")
+          else:
+              raise SystemExit(
+                  "ERREUR : déclaration paid/total introuvable. "
+                  "Vérifier MainActivity.java."
+              )
+          PY
+
           grep -Eq 'versionCode[[:space:]]+89' "$PROJECT_DIR/app/build.gradle"
-          grep -Fq "versionName '1.89.0-unified-repayment-receipt'" "$PROJECT_DIR/app/build.gradle"
-          grep -Fq 'drawRepaymentPanel' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq 'Frère Elisha Youngest' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
+          grep -Fq "versionName '1.89.0-unified-repayment-receipt'" \
+            "$PROJECT_DIR/app/build.gradle"
+
+          grep -Fq 'double paid=0,total=0' "$JAVA_FILE"
+
+          ! grep -Fq 'float paid=0,total=0' "$JAVA_FILE"
+
+          grep -Fq 'Frère Elisha Youngest' "$JAVA_FILE"
+
+          grep -Fq 'Signature du client' "$JAVA_FILE"
+
+          grep -Fq 'yb_official_seal' "$JAVA_FILE"
+
+          node --input-type=module --check < "$PROJECT_DIR/web-admin/app.js"
+
+          echo "Validation des sources V89 terminée."
 
       - name: Configure Android release signing
         shell: bash
@@ -68,16 +130,41 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64:-}" || { echo '::error::Secret KEYSTORE_BASE64 manquant.'; exit 1; }
-          test -n "${KEYSTORE_PASSWORD:-}" || { echo '::error::Secret KEYSTORE_PASSWORD manquant.'; exit 1; }
-          test -n "${KEY_PASSWORD:-}" || { echo '::error::Secret KEY_PASSWORD manquant.'; exit 1; }
+
+          test -n "${KEYSTORE_BASE64:-}" || {
+            echo "::error::Secret KEYSTORE_BASE64 manquant."
+            exit 1
+          }
+
+          test -n "${KEYSTORE_PASSWORD:-}" || {
+            echo "::error::Secret KEYSTORE_PASSWORD manquant."
+            exit 1
+          }
+
+          test -n "${KEY_PASSWORD:-}" || {
+            echo "::error::Secret KEY_PASSWORD manquant."
+            exit 1
+          }
+
           KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
+
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+
           chmod 600 "$KEYSTORE_FILE"
-          KEY_ALIAS="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$KEY_ALIAS" || { echo '::error::Alias du keystore introuvable.'; exit 1; }
+
+          KEY_ALIAS="$(keytool -list -v \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+            | awk -F': ' '/^Alias name:/{print $2; exit}')"
+
+          test -n "$KEY_ALIAS" || {
+            echo "::error::Alias du keystore introuvable."
+            exit 1
+          }
+
           {
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -87,19 +174,32 @@ jobs:
 
       - name: Build signed Android APK V89
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
+        run: |
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
 
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
+
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify --verbose --print-certs "$APK"
+
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
-          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
+
+          echo "$BADGING" | grep -Fq \
+            "package: name='com.aistudio.youngestbiz.mbkz'"
+
           echo "$BADGING" | grep -Fq "versionCode='89'"
-          echo "$BADGING" | grep -Fq "versionName='1.89.0-unified-repayment-receipt'"
+
+          echo "$BADGING" | grep -Fq \
+            "versionName='1.89.0-unified-repayment-receipt'"
+
+          echo "APK V89 vérifié."
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -110,11 +210,13 @@ jobs:
           retention-days: 30
 
   deploy-web:
-    name: Deploy Web Admin and Firestore Rules (Spark)
+    name: Deploy Web Admin and Firestore Rules
     needs: build-android
     runs-on: ubuntu-latest
     timeout-minutes: 25
+
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -122,13 +224,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -maxdepth 6 -type f -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' -print -quit)"
-          test -n "$ZIP_PATH" || { echo '::error::ZIP V89 introuvable.'; exit 1; }
+
+          ZIP_PATH="$(find . -type f \( \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE(1).zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+          \) -print -quit)"
+
+          test -n "$ZIP_PATH" || {
+            echo "::error::ZIP source V89 introuvable."
+            exit 1
+          }
+
           mkdir -p "$RUNNER_TEMP/yb-v89-web"
+
           unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v89-web"
-          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v89-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
+
+          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v89-web" \
+            -type f -name firebase.json -print -quit | xargs -r dirname)"
+
           test -n "$FIREBASE_DIR"
-          node --check "$FIREBASE_DIR/web-admin/app.js"
+          test -s "$FIREBASE_DIR/web-admin/app.js"
+
+          node --input-type=module --check < "$FIREBASE_DIR/web-admin/app.js"
+
           echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js 20
@@ -143,14 +262,27 @@ jobs:
         shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
         run: |
           set -euo pipefail
-          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || { echo '::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant.'; exit 1; }
+
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || {
+            echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant."
+            exit 1
+          }
+
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+
           chmod 600 "$CREDENTIALS"
+
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
 
-      - name: Deploy Hosting and Firestore Rules only (Spark)
+      - name: Deploy Hosting and Firestore Rules only
         working-directory: ${{ env.FIREBASE_DIR }}
-        run: firebase deploy --only hosting,firestore:rules --project youngestsbusiness --non-interactive
+        run: |
+          firebase deploy \
+            --only hosting,firestore:rules \
+            --project youngestsbusiness \
+            --non-interactive
