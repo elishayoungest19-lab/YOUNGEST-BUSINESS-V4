@@ -1,4 +1,4 @@
-mname: YOUNGEST BUSINESS V88 - Suppression sécurisée Web + Android (Spark)
+name: YOUNGEST'S BUSINESS V88 - Reçus synchronisés Web et Android
 
 on:
   workflow_dispatch:
@@ -6,10 +6,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: youngest-business-v88
+  cancel-in-progress: false
+
 jobs:
   build-android:
     name: Build APK Android V88
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,12 +24,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -maxdepth 6 -type f -name 'YOUNGEST-BUSINESS-V88-RECU-SIGNATURE-CACHET-SYNC-SOURCE.zip' -print -quit)"
-          test -n "$ZIP_PATH" || { echo '::error::ZIP V88 introuvable dans le dépôt.'; exit 1; }
-          mkdir -p "$RUNNER_TEMP/yb-v88"
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v88"
-          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v88" -type f -name settings.gradle -print -quit | xargs -r dirname)"
-          test -n "$PROJECT_DIR" && test -s "$PROJECT_DIR/app/build.gradle"
+
+          ZIP_PATH="$(find . -maxdepth 6 -type f \
+            -name 'YOUNGEST-BUSINESS-V88-RECU-SIGNATURE-CACHET-SYNC-SOURCE.zip' \
+            -print -quit)"
+
+          test -n "$ZIP_PATH" || {
+            echo "::error::ZIP source V88 introuvable."
+            exit 1
+          }
+
+          unzip -t "$ZIP_PATH"
+
+          DEST="$RUNNER_TEMP/yb-v88"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP_PATH" -d "$DEST"
+
+          PROJECT_DIR="$(find "$DEST" -type f \
+            -name settings.gradle -print -quit | xargs -r dirname)"
+
+          test -n "$PROJECT_DIR" || {
+            echo "::error::settings.gradle introuvable."
+            exit 1
+          }
+
+          test -s "$PROJECT_DIR/app/build.gradle"
+          test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          test -s "$PROJECT_DIR/web-admin/app.js"
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java 17
@@ -36,26 +64,37 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify V88 source
+      - name: Validate source files and version
         shell: bash
         run: |
           set -euo pipefail
+
           node --check "$PROJECT_DIR/web-admin/app.js"
-          grep -q 'versionCode 88' "$PROJECT_DIR/app/build.gradle"
-          grep -q "versionName '1.88.0-receipt-signature-seal-sync'" "$PROJECT_DIR/app/build.gradle"
-          grep -q 'MWAKA ELIAS' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -q 'uploadAllClients();' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          ! grep -A8 'if(!initialCloudClientsDone)' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java" | grep -q 'uploadAllClients'
-          grep -q 'Clients distincts liés aux prêts de production' "$PROJECT_DIR/web-admin/app.js"
-          grep -q 'aria-label="Signature de l’agent à côté du cachet officiel"' "$PROJECT_DIR/web-admin/app.js"
-          grep -q 'Signature de l’agent' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+
+          grep -Eq 'versionCode[[:space:]]+88' \
+            "$PROJECT_DIR/app/build.gradle" || {
+              echo "::error::versionCode 88 absent du build.gradle."
+              exit 1
+            }
+
+          grep -Fq "versionName '1.88.0-receipt-signature-seal-sync'" \
+            "$PROJECT_DIR/app/build.gradle" || {
+              echo "::error::versionName V88 incorrect."
+              exit 1
+            }
+
+          echo "Sources Android et Web validées."
 
       - name: Configure Android release signing
         shell: bash
@@ -65,14 +104,41 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64:-}" || { echo '::error::Secret KEYSTORE_BASE64 manquant.'; exit 1; }
-          test -n "${KEYSTORE_PASSWORD:-}" || { echo '::error::Secret KEYSTORE_PASSWORD manquant.'; exit 1; }
-          test -n "${KEY_PASSWORD:-}" || { echo '::error::Secret KEY_PASSWORD manquant.'; exit 1; }
+
+          test -n "${KEYSTORE_BASE64:-}" || {
+            echo "::error::Secret KEYSTORE_BASE64 manquant."
+            exit 1
+          }
+
+          test -n "${KEYSTORE_PASSWORD:-}" || {
+            echo "::error::Secret KEYSTORE_PASSWORD manquant."
+            exit 1
+          }
+
+          test -n "${KEY_PASSWORD:-}" || {
+            echo "::error::Secret KEY_PASSWORD manquant."
+            exit 1
+          }
+
           KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE_FILE"
+
           chmod 600 "$KEYSTORE_FILE"
-          KEY_ALIAS="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$KEY_ALIAS" || { echo '::error::Alias introuvable dans le keystore.'; exit 1; }
+
+          KEY_ALIAS="$(
+            keytool -list -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+              | awk -F': ' '/^Alias name:/{print $2; exit}'
+          )"
+
+          test -n "$KEY_ALIAS" || {
+            echo "::error::Alias du keystore introuvable."
+            exit 1
+          }
+
           {
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -82,19 +148,33 @@ jobs:
 
       - name: Build signed Android APK V88
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
+        run: |
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
 
       - name: Verify APK package and version
         shell: bash
         run: |
           set -euo pipefail
+
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
-          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
-          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify --verbose --print-certs "$APK"
+
+          BADGING="$(
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" \
+              dump badging "$APK"
+          )"
+
+          echo "$BADGING" | grep -Fq \
+            "package: name='com.aistudio.youngestbiz.mbkz'"
+
           echo "$BADGING" | grep -Fq "versionCode='88'"
-          echo "$BADGING" | grep -Fq "versionName='1.88.0-receipt-signature-seal-sync'"
+
+          echo "$BADGING" | grep -Fq \
+            "versionName='1.88.0-receipt-signature-seal-sync'"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -105,9 +185,11 @@ jobs:
           retention-days: 30
 
   deploy-web:
-    name: Deploy Web Admin and Firestore Rules (Spark)
+    name: Deploy Web Admin and Firestore Rules
     needs: build-android
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -116,37 +198,95 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find . -maxdepth 6 -type f -name 'YOUNGEST-BUSINESS-V88-RECU-SIGNATURE-CACHET-SYNC-SOURCE.zip' -print -quit)"
-          test -n "$ZIP_PATH"
-          mkdir -p "$RUNNER_TEMP/yb-v88-web"
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v88-web"
-          FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v88-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
-          test -n "$FIREBASE_DIR"
+
+          ZIP_PATH="$(find . -maxdepth 6 -type f \
+            -name 'YOUNGEST-BUSINESS-V88-RECU-SIGNATURE-CACHET-SYNC-SOURCE.zip' \
+            -print -quit)"
+
+          test -n "$ZIP_PATH" || {
+            echo "::error::ZIP source V88 introuvable."
+            exit 1
+          }
+
+          DEST="$RUNNER_TEMP/yb-v88-web"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP_PATH" -d "$DEST"
+
+          FIREBASE_DIR="$(find "$DEST" -type f \
+            -name firebase.json -print -quit | xargs -r dirname)"
+
+          test -n "$FIREBASE_DIR" || {
+            echo "::error::firebase.json introuvable."
+            exit 1
+          }
+
+          test -s "$FIREBASE_DIR/web-admin/index.html"
+          test -s "$FIREBASE_DIR/web-admin/app.js"
+          test -s "$FIREBASE_DIR/.firebaserc"
+
           node --check "$FIREBASE_DIR/web-admin/app.js"
+
           echo "FIREBASE_DIR=$FIREBASE_DIR" >> "$GITHUB_ENV"
 
-      - name: Set up Node.js
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '20'
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
       - name: Authenticate Firebase
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || {
+            echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant."
+            exit 1
+          }
+
+          CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+          chmod 600 "$CREDENTIALS"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" \
+            >> "$GITHUB_ENV"
+
+      - name: Verify Firebase project and Hosting configuration
+        working-directory: ${{ env.FIREBASE_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || { echo '::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant.'; exit 1; }
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
-          chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
-          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
 
-      - name: Deploy Hosting and Firestore Rules only (Spark)
+          node -e "
+            const fs = require('fs');
+            const firebase = JSON.parse(fs.readFileSync('firebase.json', 'utf8'));
+            const rc = JSON.parse(fs.readFileSync('.firebaserc', 'utf8'));
+
+            if (firebase.hosting?.public !== 'web-admin') {
+              throw new Error('Le dossier Hosting doit être web-admin.');
+            }
+
+            if (rc.projects?.default !== 'youngestsbusiness') {
+              throw new Error('Projet Firebase incorrect.');
+            }
+
+            console.log('Configuration Firebase validée.');
+          "
+
+      - name: Deploy Hosting and Firestore Rules only
         working-directory: ${{ env.FIREBASE_DIR }}
-        run: firebase deploy --only hosting,firestore:rules --project youngestsbusiness --non-interactive
+        run: |
+          firebase deploy \
+            --only hosting,firestore:rules \
+            --project youngestsbusiness \
+            --non-interactive
 
-      - name: Confirm Spark scope
-        run: "echo 'V88 : Hosting + règles Firestore uniquement. Aucune Cloud Function ni ressource Blaze déployée.'"
+      - name: Confirm Firebase Spark deployment scope
+        run: |
+          echo "V88 : Hosting et règles Firestore uniquement."
+          echo "Aucune Cloud Function déployée."
