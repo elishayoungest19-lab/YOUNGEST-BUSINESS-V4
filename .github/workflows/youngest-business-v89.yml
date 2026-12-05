@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V89 - Reçus de remboursement unifiés Web et Android
+name: YOUNGEST'S BUSINESS V89 - Reçus unifiés Web et Android
 
 on:
   workflow_dispatch:
@@ -18,40 +18,104 @@ jobs:
     timeout-minutes: 45
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract V89 source ZIP
+      - name: Locate and safely extract V89 ZIP
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP_PATH="$(find . -type f \( \
-            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE(1).zip' \
-            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' \
-            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE(1).zip' \
           \) -print -quit)"
 
-          test -n "$ZIP_PATH" || {
-            echo "::error::ZIP source V89 introuvable."
+          if [ -z "$ZIP_PATH" ]; then
+            echo "::error::ZIP V89 corrigé introuvable."
             exit 1
-          }
+          fi
 
-          echo "ZIP trouvé : $ZIP_PATH"
+          echo "Archive sélectionnée : $ZIP_PATH"
 
-          unzip -t "$ZIP_PATH"
+          python3 - "$ZIP_PATH" "$RUNNER_TEMP/yb-v89" <<'PY'
+          import sys
+          import zipfile
+          from pathlib import Path, PurePosixPath
 
-          mkdir -p "$RUNNER_TEMP/yb-v89"
+          archive = Path(sys.argv[1])
+          destination = Path(sys.argv[2]).resolve()
+          destination.mkdir(parents=True, exist_ok=True)
 
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v89"
+          extracted = 0
+          skipped = 0
+
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"Archive ZIP endommagée : {bad}")
+
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  rel = PurePosixPath(name)
+
+                  if rel.is_absolute() or ".." in rel.parts:
+                      skipped += 1
+                      continue
+
+                  if not rel.parts:
+                      continue
+
+                  basename = rel.name.upper()
+
+                  # Les anciens documents historiques ne sont pas nécessaires
+                  if basename.startswith("README"):
+                      skipped += 1
+                      continue
+
+                  # Évite les chemins trop longs à extraire sur GitHub
+                  if len(name) > 180:
+                      skipped += 1
+                      continue
+
+                  # Ignore les liens symboliques
+                  mode = (info.external_attr >> 16) & 0o170000
+                  if mode == 0o120000:
+                      skipped += 1
+                      continue
+
+                  target = (destination / Path(*rel.parts)).resolve()
+
+                  if destination not in target.parents and target != destination:
+                      skipped += 1
+                      continue
+
+                  if info.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+
+                  target.parent.mkdir(parents=True, exist_ok=True)
+
+                  with z.open(info) as src, open(target, "wb") as dst:
+                      dst.write(src.read())
+
+                  extracted += 1
+
+          print(f"Fichiers extraits : {extracted}")
+          print(f"Fichiers ignorés : {skipped}")
+          PY
 
           PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v89" \
             -type f -name settings.gradle -print -quit | xargs -r dirname)"
 
-          test -n "$PROJECT_DIR"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Projet Android introuvable après extraction."
+            exit 1
+          fi
+
           test -s "$PROJECT_DIR/app/build.gradle"
           test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          test -s "$PROJECT_DIR/app/google-services.json"
           test -s "$PROJECT_DIR/web-admin/app.js"
           test -s "$PROJECT_DIR/firebase.json"
 
@@ -75,12 +139,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Correct and validate V89 source
+      - name: Validate and correct V89 source
         shell: bash
         run: |
           set -euo pipefail
 
           JAVA_FILE="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          GRADLE_FILE="$PROJECT_DIR/app/build.gradle"
 
           python3 - "$JAVA_FILE" <<'PY'
           import pathlib
@@ -95,34 +160,29 @@ jobs:
           if old in source:
               source = source.replace(old, new, 1)
               path.write_text(source, encoding="utf-8")
-              print("Correction appliquée : float remplacé par double.")
+              print("Correction float/double appliquée.")
           elif new in source:
-              print("Correction déjà présente.")
+              print("Correction float/double déjà présente.")
           else:
               raise SystemExit(
-                  "ERREUR : déclaration paid/total introuvable. "
-                  "Vérifier MainActivity.java."
+                  "Déclaration paid/total introuvable : "
+                  "vérification manuelle nécessaire."
               )
           PY
 
-          grep -Eq 'versionCode[[:space:]]+89' "$PROJECT_DIR/app/build.gradle"
-
-          grep -Fq "versionName '1.89.0-unified-repayment-receipt'" \
-            "$PROJECT_DIR/app/build.gradle"
+          grep -Eq 'versionCode[[:space:]]+89' "$GRADLE_FILE"
+          grep -Fq "versionName '1.89.0-unified-repayment-receipt'" "$GRADLE_FILE"
 
           grep -Fq 'double paid=0,total=0' "$JAVA_FILE"
-
           ! grep -Fq 'float paid=0,total=0' "$JAVA_FILE"
 
           grep -Fq 'Frère Elisha Youngest' "$JAVA_FILE"
-
           grep -Fq 'Signature du client' "$JAVA_FILE"
-
           grep -Fq 'yb_official_seal' "$JAVA_FILE"
 
           node --input-type=module --check < "$PROJECT_DIR/web-admin/app.js"
 
-          echo "Validation des sources V89 terminée."
+          echo "Contrôles des sources V89 terminés."
 
       - name: Configure Android release signing
         shell: bash
@@ -152,7 +212,6 @@ jobs:
           KEYSTORE_FILE="$PROJECT_DIR/release-keystore.jks"
 
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-
           chmod 600 "$KEYSTORE_FILE"
 
           KEY_ALIAS="$(keytool -list -v \
@@ -177,7 +236,7 @@ jobs:
         run: |
           gradle --no-daemon clean :app:assembleRelease --stacktrace
 
-      - name: Verify APK
+      - name: Verify Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -191,13 +250,9 @@ jobs:
 
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
 
-          echo "$BADGING" | grep -Fq \
-            "package: name='com.aistudio.youngestbiz.mbkz'"
-
+          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
           echo "$BADGING" | grep -Fq "versionCode='89'"
-
-          echo "$BADGING" | grep -Fq \
-            "versionName='1.89.0-unified-repayment-receipt'"
+          echo "$BADGING" | grep -Fq "versionName='1.89.0-unified-repayment-receipt'"
 
           echo "APK V89 vérifié."
 
@@ -216,35 +271,78 @@ jobs:
     timeout-minutes: 25
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract V89 source ZIP
+      - name: Locate and safely extract V89 ZIP
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP_PATH="$(find . -type f \( \
-            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE(1).zip' \
-            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE.zip' \
-            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+            -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE.zip' \
+            -o -name 'YOUNGEST-BUSINESS-V89-RECU-REMBOURSEMENT-UNIFIE-SOURCE-CORRIGE(1).zip' \
           \) -print -quit)"
 
-          test -n "$ZIP_PATH" || {
-            echo "::error::ZIP source V89 introuvable."
+          if [ -z "$ZIP_PATH" ]; then
+            echo "::error::ZIP V89 corrigé introuvable."
             exit 1
-          }
+          fi
 
-          mkdir -p "$RUNNER_TEMP/yb-v89-web"
+          python3 - "$ZIP_PATH" "$RUNNER_TEMP/yb-v89-web" <<'PY'
+          import sys
+          import zipfile
+          from pathlib import Path, PurePosixPath
 
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v89-web"
+          archive = Path(sys.argv[1])
+          destination = Path(sys.argv[2]).resolve()
+          destination.mkdir(parents=True, exist_ok=True)
+
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"Archive ZIP endommagée : {bad}")
+
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  rel = PurePosixPath(name)
+
+                  if rel.is_absolute() or ".." in rel.parts:
+                      continue
+
+                  if not rel.parts or rel.name.upper().startswith("README"):
+                      continue
+
+                  if len(name) > 180:
+                      continue
+
+                  mode = (info.external_attr >> 16) & 0o170000
+                  if mode == 0o120000:
+                      continue
+
+                  target = (destination / Path(*rel.parts)).resolve()
+
+                  if destination not in target.parents and target != destination:
+                      continue
+
+                  if info.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+
+                  target.parent.mkdir(parents=True, exist_ok=True)
+
+                  with z.open(info) as src, open(target, "wb") as dst:
+                      dst.write(src.read())
+          PY
 
           FIREBASE_DIR="$(find "$RUNNER_TEMP/yb-v89-web" \
             -type f -name firebase.json -print -quit | xargs -r dirname)"
 
           test -n "$FIREBASE_DIR"
           test -s "$FIREBASE_DIR/web-admin/app.js"
+          test -s "$FIREBASE_DIR/web-admin/index.html"
+          test -s "$FIREBASE_DIR/web-admin/styles.css"
+          test -s "$FIREBASE_DIR/firestore.rules"
 
           node --input-type=module --check < "$FIREBASE_DIR/web-admin/app.js"
 
@@ -274,12 +372,11 @@ jobs:
           CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
 
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
-
           chmod 600 "$CREDENTIALS"
 
           echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
 
-      - name: Deploy Hosting and Firestore Rules only
+      - name: Deploy Firebase Hosting and Firestore Rules
         working-directory: ${{ env.FIREBASE_DIR }}
         run: |
           firebase deploy \
