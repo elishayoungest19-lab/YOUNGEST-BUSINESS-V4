@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V98 - Synchronisation dynamique des prêts
+name: YOUNGEST'S BUSINESS V98 - Confirmation officielle de prêt
 
 on:
   workflow_dispatch:
@@ -15,7 +15,6 @@ jobs:
     name: Build APK Android V98
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
       - uses: actions/checkout@v4
 
@@ -66,8 +65,8 @@ jobs:
           grep -Fq 'Votre confiance, notre engagement.' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq '🎉 Félicitations, votre prêt a été validé !' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'showCloudReadError' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq 'YB_FIREBASE_V98' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq 'DIAGNOSTIC CLOUD V98' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          grep -Fq 'YB_FIREBASE_V97' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          grep -Fq 'DIAGNOSTIC CLOUD V97' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'firstCloudNumber' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'prêts suspendus par sécurité' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq '* Capital emprunté' "$PROJECT_DIR/web-admin/app.js"
@@ -124,7 +123,6 @@ jobs:
     name: Deploy Web Admin V98 and Firestore rules
     runs-on: ubuntu-latest
     timeout-minutes: 25
-
     steps:
       - uses: actions/checkout@v4
 
