@@ -1,4 +1,4 @@
-YOUNGEST'S BUSINESS V99 - Correction noms clients et suppression ciblée
+name: YOUNGEST'S BUSINESS V99 - Correction noms clients et suppression ciblée
 
 on:
   workflow_dispatch:
