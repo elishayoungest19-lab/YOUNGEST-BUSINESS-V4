@@ -1,4 +1,4 @@
-name: YOUNGEST'S BUSINESS V98 - Confirmation officielle de prêt
+YOUNGEST'S BUSINESS V99 - Correction noms clients et suppression ciblée
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build APK Android V98
+    name: Build APK Android V99
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -30,39 +30,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Extract and validate V98 source
+      - name: Extract and validate V99 source
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH=""
-          for candidate in \
-            'YOUNGEST-BUSINESS-V98-SOURCE-FINAL-CORRIGE.zip' \
-            'YOUNGEST-BUSINESS-V98-SOURCE-FINAL.zip' \
-            'YOUNGEST-BUSINESS-V98-CONFIRMATION-OFFICIELLE-DE-PRET.zip'; do
-            ZIP_PATH="$(find . -type f -name "$candidate" -print -quit)"
-            if [ -n "$ZIP_PATH" ]; then break; fi
-          done
-          if [ -z "$ZIP_PATH" ]; then
-            echo '::error::Aucun ZIP source V98 reconnu. ZIP présents dans le dépôt :'
-            find . -type f -iname '*V98*.zip' -print
-            exit 1
-          fi
-          echo "ZIP V98 sélectionné : $ZIP_PATH"
+          ZIP_PATH="$(find . -type f -name 'YOUNGEST-BUSINESS-V99-SOURCE-FINAL.zip' -print -quit)"
+          test -n "$ZIP_PATH" || { echo '::error::ZIP V99 introuvable à la racine ou dans le dépôt.'; exit 1; }
           unzip -t "$ZIP_PATH"
-          mkdir -p "$RUNNER_TEMP/yb-v98"
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v98"
-          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v98" -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          mkdir -p "$RUNNER_TEMP/yb-v99"
+          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v99"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v99" -type f -name settings.gradle -print -quit | xargs -r dirname)"
           test -n "$PROJECT_DIR"
           test -s "$PROJECT_DIR/app/build.gradle"
           test -s "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           test -s "$PROJECT_DIR/web-admin/app.js"
           test -s "$PROJECT_DIR/firestore.rules"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-      - name: Validate source and V98 markers
+      - name: Validate source and V99 markers
         run: |
           set -euo pipefail
           node --input-type=module --check < "$PROJECT_DIR/web-admin/app.js"
-          grep -Eq 'versionCode[[:space:]]+98' "$PROJECT_DIR/app/build.gradle"
+          grep -Eq 'versionCode[[:space:]]+99' "$PROJECT_DIR/app/build.gradle"
           grep -Fq 'sendLoanApprovalChatConfirmation' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'MODIFIER LA DATE DU PRÊT' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'saveInlineLoanCreationDate' "$PROJECT_DIR/web-admin/app.js"
@@ -71,8 +59,8 @@ jobs:
           grep -Fq 'Votre confiance, notre engagement.' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq '🎉 Félicitations, votre prêt a été validé !' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'showCloudReadError' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq 'YB_FIREBASE_V97' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          grep -Fq 'DIAGNOSTIC CLOUD V97' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          grep -Fq 'YB_FIREBASE_V99' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          grep -Fq 'DIAGNOSTIC CLOUD V99' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'firstCloudNumber' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq 'prêts suspendus par sécurité' "$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
           grep -Fq '* Capital emprunté' "$PROJECT_DIR/web-admin/app.js"
@@ -100,7 +88,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
-      - name: Build signed V98 APK
+      - name: Build signed V99 APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: gradle --no-daemon clean :app:assembleRelease --stacktrace
       - name: Verify APK
@@ -112,17 +100,17 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
-          echo "$BADGING" | grep -Fq "versionCode='98'"
-          echo "$BADGING" | grep -Fq "versionName='1.98.0-dynamic-loan-sync'"
+          echo "$BADGING" | grep -Fq "versionCode='99'"
+          echo "$BADGING" | grep -Fq "versionName='1.99.0-loan-client-link-fix'"
       - uses: actions/upload-artifact@v4
         with:
-          name: YOUNGEST-BUSINESS-V98-ANDROID-APK
+          name: YOUNGEST-BUSINESS-V99-ANDROID-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
   deploy-web:
-    name: Deploy Web Admin V98 and Firestore rules
+    name: Deploy Web Admin V99 and Firestore rules
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -131,27 +119,15 @@ jobs:
         with:
           node-version: '20'
       - run: npm install --global firebase-tools
-      - name: Extract and validate V98 source
+      - name: Extract and validate V99 source
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_PATH=""
-          for candidate in \
-            'YOUNGEST-BUSINESS-V98-SOURCE-FINAL-CORRIGE.zip' \
-            'YOUNGEST-BUSINESS-V98-SOURCE-FINAL.zip' \
-            'YOUNGEST-BUSINESS-V98-CONFIRMATION-OFFICIELLE-DE-PRET.zip'; do
-            ZIP_PATH="$(find . -type f -name "$candidate" -print -quit)"
-            if [ -n "$ZIP_PATH" ]; then break; fi
-          done
-          if [ -z "$ZIP_PATH" ]; then
-            echo '::error::Aucun ZIP source V98 reconnu. ZIP présents dans le dépôt :'
-            find . -type f -iname '*V98*.zip' -print
-            exit 1
-          fi
-          echo "ZIP V98 sélectionné : $ZIP_PATH"
-          mkdir -p "$RUNNER_TEMP/yb-v98-web"
-          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v98-web"
-          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v98-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          ZIP_PATH="$(find . -type f -name 'YOUNGEST-BUSINESS-V99-SOURCE-FINAL.zip' -print -quit)"
+          test -n "$ZIP_PATH"
+          mkdir -p "$RUNNER_TEMP/yb-v99-web"
+          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v99-web"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v99-web" -type f -name firebase.json -print -quit | xargs -r dirname)"
           test -n "$PROJECT_DIR"
           node --input-type=module --check < "$PROJECT_DIR/web-admin/app.js"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
