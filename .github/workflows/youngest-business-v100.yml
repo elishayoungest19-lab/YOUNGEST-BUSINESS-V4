@@ -3,7 +3,6 @@ name: YOUNGEST'S BUSINESS V100 - PUSH SPARK (rappels automatiques)
 on:
   schedule:
     # 07:00 heure de Kinshasa (UTC+1) = 06:00 UTC.
-    # GitHub Actions peut retarder le démarrage d'un workflow planifié.
     - cron: '0 6 * * *'
   workflow_dispatch:
 
@@ -18,10 +17,10 @@ jobs:
   send-loan-due-push:
     name: Vérifier les échéances et envoyer les Push administrateur
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
-      - name: Récupérer le code V100
+      - name: Récupérer le dépôt
         uses: actions/checkout@v4
 
       - name: Installer Node.js 20
@@ -29,8 +28,52 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Localiser la source V100 (dépôt ou archive ZIP)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SEARCH_ROOT="$GITHUB_WORKSPACE"
+          if [ ! -f "$SEARCH_ROOT/functions/package.json" ] || [ ! -f "$SEARCH_ROOT/.github/scripts/process-due-reminders.js" ]; then
+            mkdir -p "$RUNNER_TEMP/v100-source"
+            FOUND_ZIP=""
+            while IFS= read -r -d '' z; do
+              echo "Inspection de l'archive : $z"
+              if unzip -t "$z" >/dev/null 2>&1; then
+                unzip -oq "$z" -d "$RUNNER_TEMP/v100-source"
+                if find "$RUNNER_TEMP/v100-source" -type f -path '*/functions/package.json' -print -quit | grep -q .; then
+                  FOUND_ZIP="$z"
+                  break
+                fi
+              fi
+            done < <(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f -iname '*.zip' -print0)
+
+            if [ -z "$FOUND_ZIP" ]; then
+              echo "::error::Aucune source V100 exploitable trouvée. Le dépôt doit contenir functions/package.json et .github/scripts/process-due-reminders.js, ou une archive ZIP V100 contenant ces deux fichiers."
+              find "$GITHUB_WORKSPACE" -maxdepth 4 -type f | sort | head -200
+              exit 1
+            fi
+            SEARCH_ROOT="$RUNNER_TEMP/v100-source"
+          fi
+
+          PACKAGE="$(find "$SEARCH_ROOT" -type f -path '*/functions/package.json' -print -quit)"
+          if [ -z "$PACKAGE" ]; then
+            echo "::error::functions/package.json introuvable après extraction."
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$(dirname "$PACKAGE")")"
+          if [ ! -f "$PROJECT_DIR/.github/scripts/process-due-reminders.js" ]; then
+            echo "::error::Le processeur .github/scripts/process-due-reminders.js est absent du même dossier source."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Source V100 détectée : $PROJECT_DIR"
+
       - name: Installer les dépendances Firebase Admin
-        run: npm install --prefix functions --no-audit --no-fund
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          npm install --prefix functions --no-audit --no-fund
 
       - name: Authentifier le projet Firebase Spark
         shell: bash
@@ -48,10 +91,10 @@ jobs:
           echo "FIREBASE_PROJECT_ID=youngestsbusiness" >> "$GITHUB_ENV"
 
       - name: Vérifier la syntaxe du processeur Push
-        run: node --check .github/scripts/process-due-reminders.js
+        run: node --check "$PROJECT_DIR/.github/scripts/process-due-reminders.js"
 
       - name: Traiter les échéances et envoyer les notifications Push
-        run: node .github/scripts/process-due-reminders.js
+        run: node "$PROJECT_DIR/.github/scripts/process-due-reminders.js"
 
       - name: Résumé d'exécution
         if: always()
@@ -59,9 +102,9 @@ jobs:
         run: |
           {
             echo "## YOUNGEST'S BUSINESS V100 - PUSH SPARK"
+            echo "- Source V100 localisée dans le dépôt ou une archive ZIP."
             echo "- Traitement exécuté par GitHub Actions, sans déploiement Cloud Functions."
             echo "- Projet Firebase : youngestsbusiness."
             echo "- Horaire planifié : 07:00 heure de Kinshasa (UTC+1)."
-            echo "- Traitement attendu : J-3, jour J et rappels de retard quotidiens selon le script V100."
-            echo "- Consulter les logs de l'étape de traitement pour le résultat réel de l'envoi FCM."
+            echo "- Consulter les logs du processeur pour confirmer le résultat FCM."
           } >> "$GITHUB_STEP_SUMMARY"
