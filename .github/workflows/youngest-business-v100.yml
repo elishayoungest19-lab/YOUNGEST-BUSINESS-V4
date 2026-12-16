@@ -85,7 +85,7 @@ jobs:
           grep -Fq '.addOnSuccessListener(saveResult->{' "$JAVA"
           grep -Eq 'versionCode[[:space:]]+100' "$PROJECT_DIR/app/build.gradle"
           grep -Fq "versionName '1.100.0-sync-push-fix'" "$PROJECT_DIR/app/build.gradle"
-          node -e "const f=require('$PROJECT_DIR/firebase.json');const p=require('$PROJECT_DIR/.firebaserc');if(f.hosting?.public!=='web-admin')throw Error('Hosting doit publier web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');"
+          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$PROJECT_DIR/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$PROJECT_DIR/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting doit publier web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');" 
           echo "Sources V100 validées."
 
       - name: Configure Android release signing
@@ -158,7 +158,7 @@ jobs:
           unzip -q "$ZIP_PATH" -d "$DEST"
           ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
           test -n "$ROOT" && test -s "$ROOT/web-admin/index.html" && test -s "$ROOT/firestore.rules" && test -s "$ROOT/.firebaserc"
-          node -e "const f=require('$ROOT/firebase.json');const p=require('$ROOT/.firebaserc');if(f.hosting?.public!=='web-admin')throw Error('Hosting public inattendu');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');if(f.functions)console.log('Cloud Functions configurées dans le projet mais NON déployées par ce workflow Spark.');"
+          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$ROOT/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$ROOT/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting public inattendu');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');if(f.functions)console.log('Cloud Functions configurées mais NON déployées par le workflow Spark.');" 
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4
