@@ -44,30 +44,34 @@ jobs:
 
           ROOT=""
           while IFS= read -r candidate; do
-            DIR="$(dirname "$candidate")"
+            # candidate = .../web-admin/index.html ; the project root is two levels above.
+            DIR="$(dirname "$(dirname "$candidate")")"
             if [ -s "$DIR/firebase.json" ] \
               && [ -s "$DIR/.firebaserc" ] \
               && [ -s "$DIR/web-admin/index.html" ] \
-              && [ -s "$DIR/web-admin/app.js" ]; then
+              && [ -s "$DIR/web-admin/app.js" ] \
+              && [ -s "$DIR/web-admin/styles.css" ]; then
               ROOT="$DIR"
               break
             fi
           done < <(find "$DEST" -type f -path '*/web-admin/index.html' -print)
 
           if [ -z "$ROOT" ]; then
-            echo "::error::Structure V101 invalide : firebase.json, .firebaserc, web-admin/index.html ou web-admin/app.js manquant."
+            echo "::error::Structure invalide : firebase.json, .firebaserc ou fichiers web-admin requis introuvables."
+            echo "Contenu extrait (premiers niveaux) :"
+            find "$DEST" -maxdepth 4 -type f | sort | head -200
             exit 1
           fi
 
           echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
-          echo "V101 Dashboard source found at: $ROOT"
+          echo "Source Dashboard trouvée : $ROOT"
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Validate V101 Dashboard and Firebase configuration
+      - name: Validate Dashboard and Firebase configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -80,6 +84,11 @@ jobs:
           const firebase = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8'));
           const rc = JSON.parse(fs.readFileSync(path.join(root, '.firebaserc'), 'utf8'));
 
+          for (const file of ['index.html', 'app.js', 'styles.css']) {
+            if (!fs.statSync(path.join(root, 'web-admin', file)).isFile()) {
+              throw new Error(`Fichier web-admin/${file} absent.`);
+            }
+          }
           if (!firebase.hosting || firebase.hosting.public !== 'web-admin') {
             throw new Error('firebase.json doit publier le dossier web-admin.');
           }
@@ -87,12 +96,12 @@ jobs:
             throw new Error('.firebaserc ne cible pas le projet youngestsbusiness.');
           }
           if (firebase.hosting.rewrites && firebase.hosting.rewrites.some(x => x.function || x.run)) {
-            throw new Error('Hosting contient un rewrite vers un backend Cloud Functions/Cloud Run; déploiement arrêté pour rester compatible Spark.');
+            throw new Error('Hosting contient un rewrite vers Cloud Functions/Cloud Run. Déploiement arrêté pour respecter la configuration Spark.');
           }
-          console.log('Configuration validée : Firebase Hosting / web-admin / youngestsbusiness.');
+          console.log('Configuration validée : Hosting / web-admin / youngestsbusiness.');
           NODE
 
-      - name: Authenticate Firebase without enabling billing
+      - name: Authenticate Firebase
         shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
@@ -109,7 +118,7 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools
 
-      - name: Deploy V101 Dashboard Hosting only
+      - name: Deploy V101 Dashboard - Hosting only
         shell: bash
         run: |
           set -euo pipefail
@@ -121,8 +130,8 @@ jobs:
         run: |
           {
             echo "## YOUNGEST'S BUSINESS V101 Dashboard"
-            echo "- V101 archive extracted and validated."
-            echo "- Web Admin JavaScript syntax checked."
+            echo "- Archive extracted and validated."
+            echo "- Dashboard JavaScript syntax checked."
             echo "- Firebase Hosting only deployed to youngestsbusiness."
             echo "- Android APK, Firestore rules and Cloud Functions were not changed."
             echo "- No billing activation was requested."
