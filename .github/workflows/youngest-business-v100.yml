@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip'
+      - 'YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip'
       - '.github/workflows/youngest-business-v100.yml'
 
 permissions:
@@ -25,9 +25,9 @@ jobs:
       - name: Extract V100 source archive
         run: |
           set -euo pipefail
-          test -s YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip
+          test -s YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip
           mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip -d "$RUNNER_TEMP/yb-v100"
+          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip -d "$RUNNER_TEMP/yb-v100"
           echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
           test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/functions/index.js"
           test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/app/build.gradle"
@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip -d "$RUNNER_TEMP/yb-v100"
+          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip -d "$RUNNER_TEMP/yb-v100"
           echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
           test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/firebase.json"
 
