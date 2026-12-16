@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip'
+      - '**/*V100*.zip'
+      - '**/*v100*.zip'
       - '.github/workflows/youngest-business-v100.yml'
 
 permissions:
@@ -17,62 +18,118 @@ concurrency:
 
 jobs:
   build-android:
+    name: Locate V100 ZIP, verify sources and build signed APK
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Extract V100 source archive
+      - name: Find, validate and extract V100 ZIP
+        shell: bash
         run: |
           set -euo pipefail
-          test -s YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip
-          mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip -d "$RUNNER_TEMP/yb-v100"
-          echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/functions/index.js"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/app/build.gradle"
+          echo "Repository files matching V100 ZIP:"
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' -print || true
 
-      - uses: actions/setup-java@v4
+          ZIP_PATH=""
+          while IFS= read -r candidate; do
+            case "$(basename "$candidate" | tr '[:upper:]' '[:lower:]')" in
+              *corrige*.zip|*corrig*.zip) ZIP_PATH="$candidate"; break ;;
+            esac
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' | sort)
+
+          if [ -z "$ZIP_PATH" ]; then
+            ZIP_PATH="$(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "$ZIP_PATH" ] || [ ! -s "$ZIP_PATH" ]; then
+            echo "::error::Aucun ZIP V100 trouvé dans le dépôt. Téléversez l'archive V100 à la racine du dépôt."
+            exit 1
+          fi
+
+          echo "Archive sélectionnée : $ZIP_PATH"
+          unzip -t "$ZIP_PATH"
+          EXTRACT_DIR="$RUNNER_TEMP/yb-v100-source"
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$ZIP_PATH" -d "$EXTRACT_DIR"
+
+          PROJECT_DIR=""
+          while IFS= read -r settings_file; do
+            candidate_dir="$(dirname "$settings_file")"
+            if [ -s "$candidate_dir/app/build.gradle" ] &&
+               [ -s "$candidate_dir/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java" ] &&
+               [ -s "$candidate_dir/functions/index.js" ] &&
+               [ -s "$candidate_dir/web-admin/app.js" ] &&
+               [ -s "$candidate_dir/firebase.json" ]; then
+              PROJECT_DIR="$candidate_dir"
+              break
+            fi
+          done < <(find "$EXTRACT_DIR" -type f -name settings.gradle -print)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::ZIP extrait, mais racine du projet V100 introuvable."
+            echo "Fichiers settings.gradle détectés :"
+            find "$EXTRACT_DIR" -type f -name settings.gradle -print || true
+            echo "Fichiers essentiels détectés :"
+            find "$EXTRACT_DIR" -type f \( -name MainActivity.java -o -name index.js -o -name app.js -o -name firebase.json \) -print | head -80
+            exit 1
+          fi
+
+          echo "Projet V100 localisé : $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
+          set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify V100 sources
+      - name: Verify V100 source markers
+        shell: bash
         run: |
           set -euo pipefail
-          cd "$SOURCE_DIR"
-          node --check functions/index.js
-          node --check web-admin/app.js
-          grep -Fq '.whereEqualTo("requesterUid", clientUid)' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
-          grep -Fq 'batch.commit().addOnSuccessListener(v->' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
-          grep -Fq 'whereEqualTo("requesterUid",ownerUid)' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
-          grep -Fq 'days === 3 || days === 0 || days < 0' functions/index.js
-          grep -Eq 'versionCode[[:space:]]+100' app/build.gradle
-          grep -Fq "1.100.0-sync-push-fix" app/build.gradle
+          JAVA_FILE="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
+          node --check "$PROJECT_DIR/functions/index.js"
+          node --check "$PROJECT_DIR/web-admin/app.js"
+          grep -Fq '.whereEqualTo("requesterUid", clientUid)' "$JAVA_FILE"
+          grep -Fq '.addOnSuccessListener(saveResult->{' "$JAVA_FILE"
+          grep -Fq 'whereEqualTo("requesterUid",ownerUid)' "$JAVA_FILE"
+          grep -Fq 'days === 3 || days === 0 || days < 0' "$PROJECT_DIR/functions/index.js"
+          grep -Eq 'versionCode[[:space:]]+100' "$PROJECT_DIR/app/build.gradle"
+          grep -Fq "1.100.0-sync-push-fix" "$PROJECT_DIR/app/build.gradle"
+          echo "Toutes les vérifications V100 sont passées."
 
       - name: Configure Android signing
+        shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD"
+          test -n "$KEYSTORE_BASE64" || { echo "::error::Secret KEYSTORE_BASE64 manquant"; exit 1; }
+          test -n "$KEYSTORE_PASSWORD" || { echo "::error::Secret KEYSTORE_PASSWORD manquant"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "::error::Secret KEY_PASSWORD manquant"; exit 1; }
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
           chmod 600 "$RUNNER_TEMP/release-keystore.jks"
           KEY_ALIAS="$(keytool -list -v -keystore "$RUNNER_TEMP/release-keystore.jks" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$KEY_ALIAS"
+          test -n "$KEY_ALIAS" || { echo "::error::Alias du keystore introuvable"; exit 1; }
           {
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
@@ -81,60 +138,90 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build signed V100 APK
-        run: |
-          cd "$SOURCE_DIR"
-          gradle --no-daemon clean :app:assembleRelease --stacktrace
-
-      - name: Verify APK
+        shell: bash
         run: |
           set -euo pipefail
-          APK="$SOURCE_DIR/app/build/outputs/apk/release/app-release.apk"
+          cd "$PROJECT_DIR"
+          gradle --no-daemon clean :app:assembleRelease --stacktrace
+
+      - name: Verify signed APK and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -Fq "versionCode='100'"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+          echo "$BADGING" | grep -Fq "versionCode='100'"
+          echo "$BADGING" | grep -Fq "versionName='1.100.0-sync-push-fix'"
+          mkdir -p "$RUNNER_TEMP/v100-artifact"
+          cp "$APK" "$RUNNER_TEMP/v100-artifact/YOUNGEST-BUSINESS-V100.apk"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload official V100 APK
+        uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V100-APK
-          path: ${{ env.SOURCE_DIR }}/app/build/outputs/apk/release/app-release.apk
+          path: ${{ runner.temp }}/v100-artifact/YOUNGEST-BUSINESS-V100.apk
           if-no-files-found: error
           retention-days: 30
 
   deploy-firebase:
+    name: Deploy V100 Web Admin and Firebase backend
     needs: build-android
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Extract V100 source archive
+      - name: Find and extract V100 ZIP
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-CORRIGE.zip -d "$RUNNER_TEMP/yb-v100"
-          echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/firebase.json"
+          ZIP_PATH=""
+          while IFS= read -r candidate; do
+            case "$(basename "$candidate" | tr '[:upper:]' '[:lower:]')" in
+              *corrige*.zip|*corrig*.zip) ZIP_PATH="$candidate"; break ;;
+            esac
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' | sort)
+          if [ -z "$ZIP_PATH" ]; then
+            ZIP_PATH="$(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' | sort | head -n 1 || true)"
+          fi
+          test -n "$ZIP_PATH" && test -s "$ZIP_PATH" || { echo "::error::ZIP V100 introuvable pour Firebase"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/yb-v100-deploy"
+          unzip -q "$ZIP_PATH" -d "$RUNNER_TEMP/yb-v100-deploy"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/yb-v100-deploy" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          test -n "$PROJECT_DIR"
+          test -s "$PROJECT_DIR/functions/index.js"
+          test -s "$PROJECT_DIR/web-admin/app.js"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Install Firebase CLI and Functions dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           npm install --global firebase-tools
-          npm --prefix "$SOURCE_DIR/functions" install --no-audit --no-fund
+          npm --prefix "$PROJECT_DIR/functions" install --no-audit --no-fund
 
       - name: Authenticate Firebase
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
-          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || { echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant"; exit 1; }
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
           chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
 
       - name: Deploy V100 Hosting, Firestore rules and due reminders
+        shell: bash
         run: |
-          cd "$SOURCE_DIR"
+          set -euo pipefail
+          cd "$PROJECT_DIR"
           firebase deploy --only hosting,firestore:rules,functions:processLoanDueRemindersV46 --project youngestsbusiness --non-interactive
