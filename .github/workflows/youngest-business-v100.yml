@@ -1,203 +1,67 @@
-name: YOUNGEST'S BUSINESS V100 - Spark (sans facturation)
+name: YOUNGEST'S BUSINESS V100 - PUSH SPARK (rappels automatiques)
 
 on:
+  schedule:
+    # 07:00 heure de Kinshasa (UTC+1) = 06:00 UTC.
+    # GitHub Actions peut retarder le démarrage d'un workflow planifié.
+    - cron: '0 6 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '**/*V100*.zip'
-      - '**/*v100*.zip'
-      - '.github/workflows/youngest-business-v100.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: youngest-business-v100-spark-${{ github.ref }}
+  group: youngest-business-v100-push-spark
   cancel-in-progress: false
 
 jobs:
-  build-android:
-    name: Build and verify signed Android V100 APK
+  send-loan-due-push:
+    name: Vérifier les échéances et envoyer les Push administrateur
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 15
+
     steps:
-      - name: Checkout repository
+      - name: Récupérer le code V100
         uses: actions/checkout@v4
 
-      - name: Find and extract V100 source ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t zips < <(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' ! -iname '*old*' | sort)
-          if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::Aucun ZIP V100 trouvé dans le dépôt."
-            exit 1
-          fi
-          ZIP_PATH=""
-          for f in "${zips[@]}"; do
-            if [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == *corrig* ]]; then ZIP_PATH="$f"; break; fi
-          done
-          if [ -z "$ZIP_PATH" ]; then ZIP_PATH="${zips[0]}"; fi
-          echo "Archive V100 utilisée : $ZIP_PATH"
-          unzip -t "$ZIP_PATH"
-          DEST="$RUNNER_TEMP/yb-v100"
-          mkdir -p "$DEST"
-          unzip -q "$ZIP_PATH" -d "$DEST"
-          ROOT=""
-          while IFS= read -r settings; do
-            d="$(dirname "$settings")"
-            if [ -s "$d/app/build.gradle" ] && [ -s "$d/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java" ] && [ -s "$d/firebase.json" ] && [ -s "$d/.firebaserc" ] && [ -s "$d/web-admin/index.html" ] && [ -s "$d/firestore.rules" ]; then
-              ROOT="$d"
-              break
-            fi
-          done < <(find "$DEST" -type f -name settings.gradle -print)
-          if [ -z "$ROOT" ]; then
-            echo "::error::Racine du projet V100 introuvable dans l'archive."
-            find "$DEST" -maxdepth 5 -type f \( -name settings.gradle -o -name firebase.json -o -name MainActivity.java \) -print
-            exit 1
-          fi
-          echo "Projet localisé : $ROOT"
-          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Verify V100 source and version
-        shell: bash
-        run: |
-          set -euo pipefail
-          JAVA="$PROJECT_DIR/app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java"
-          node --check "$PROJECT_DIR/web-admin/app.js"
-          grep -Fq '.addOnSuccessListener(saveResult->{' "$JAVA"
-          grep -Eq 'versionCode[[:space:]]+100' "$PROJECT_DIR/app/build.gradle"
-          grep -Fq "versionName '1.100.0-sync-push-fix'" "$PROJECT_DIR/app/build.gradle"
-          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$PROJECT_DIR/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$PROJECT_DIR/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting doit publier web-admin');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');" 
-          echo "Sources V100 validées."
-
-      - name: Configure Android release signing
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD" || { echo "::error::Secrets de signature Android manquants"; exit 1; }
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
-          chmod 600 "$RUNNER_TEMP/release-keystore.jks"
-          ALIAS="$(keytool -list -v -keystore "$RUNNER_TEMP/release-keystore.jks" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F': ' '/^Alias name:/{print $2; exit}')"
-          test -n "$ALIAS"
-          {
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ANDROID_KEY_ALIAS=$ALIAS"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
-          } >> "$GITHUB_ENV"
-
-      - name: Build signed V100 APK
-        run: |
-          cd "$PROJECT_DIR"
-          gradle --no-daemon clean :app:assembleRelease --stacktrace
-
-      - name: Verify APK signature and version
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
-          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
-          echo "$BADGING" | grep -Fq "package: name='com.aistudio.youngestbiz.mbkz'"
-          echo "$BADGING" | grep -Fq "versionCode='100'"
-          echo "$BADGING" | grep -Fq "versionName='1.100.0-sync-push-fix'"
-          mkdir -p "$RUNNER_TEMP/v100-apk"
-          cp "$APK" "$RUNNER_TEMP/v100-apk/YOUNGEST-BUSINESS-V100.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: YOUNGEST-BUSINESS-V100-APK
-          path: ${{ runner.temp }}/v100-apk/YOUNGEST-BUSINESS-V100.apk
-          if-no-files-found: error
-          retention-days: 30
-
-  deploy-spark:
-    name: Deploy Firebase Hosting and Firestore rules only (Spark)
-    needs: build-android
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Find and extract V100 source ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t zips < <(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -iname '*v100*.zip' | sort)
-          test "${#zips[@]}" -gt 0 || { echo "::error::ZIP V100 introuvable"; exit 1; }
-          ZIP_PATH=""
-          for f in "${zips[@]}"; do
-            if [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == *corrig* ]]; then ZIP_PATH="$f"; break; fi
-          done
-          if [ -z "$ZIP_PATH" ]; then ZIP_PATH="${zips[0]}"; fi
-          DEST="$RUNNER_TEMP/yb-v100-deploy"
-          mkdir -p "$DEST"
-          unzip -q "$ZIP_PATH" -d "$DEST"
-          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
-          test -n "$ROOT" && test -s "$ROOT/web-admin/index.html" && test -s "$ROOT/firestore.rules" && test -s "$ROOT/.firebaserc"
-          node -e "const fs=require('fs');const f=JSON.parse(fs.readFileSync('$ROOT/firebase.json','utf8'));const p=JSON.parse(fs.readFileSync('$ROOT/.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting public inattendu');if(p.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');if(f.functions)console.log('Cloud Functions configurées mais NON déployées par le workflow Spark.');" 
-          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-node@v4
+      - name: Installer Node.js 20
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Validate Hosting files
-        run: |
-          set -euo pipefail
-          test -s "$PROJECT_DIR/web-admin/index.html"
-          test -s "$PROJECT_DIR/web-admin/app.js"
-          node --check "$PROJECT_DIR/web-admin/app.js"
+      - name: Installer les dépendances Firebase Admin
+        run: npm install --prefix functions --no-audit --no-fund
 
-      - name: Authenticate Firebase
+      - name: Authentifier le projet Firebase Spark
+        shell: bash
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
-          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || { echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant"; exit 1; }
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
+            echo "::error::Le secret FIREBASE_SERVICE_ACCOUNT_JSON est absent des GitHub Actions Secrets."
+            exit 1
+          fi
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
           chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
+          echo "FIREBASE_PROJECT_ID=youngestsbusiness" >> "$GITHUB_ENV"
 
-      - name: Install Firebase CLI
-        run: npm install --global firebase-tools
+      - name: Vérifier la syntaxe du processeur Push
+        run: node --check .github/scripts/process-due-reminders.js
 
-      - name: Deploy Hosting and Firestore rules only
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          firebase deploy --only hosting,firestore:rules --project youngestsbusiness --non-interactive
+      - name: Traiter les échéances et envoyer les notifications Push
+        run: node .github/scripts/process-due-reminders.js
 
-      - name: Deployment summary - Spark
+      - name: Résumé d'exécution
+        if: always()
+        shell: bash
         run: |
           {
-            echo '## YOUNGEST’S BUSINESS V100 - Firebase Spark'
-            echo '- Android APK: built, signed and verified in the preceding job.'
-            echo '- Firebase Hosting: deployed.'
-            echo '- Firestore security rules: deployed.'
-            echo '- Cloud Functions: deliberately not deployed (no billing plan).'
-            echo '- No Cloud Build API or billing activation is requested by this workflow.'
+            echo "## YOUNGEST'S BUSINESS V100 - PUSH SPARK"
+            echo "- Traitement exécuté par GitHub Actions, sans déploiement Cloud Functions."
+            echo "- Projet Firebase : youngestsbusiness."
+            echo "- Horaire planifié : 07:00 heure de Kinshasa (UTC+1)."
+            echo "- Traitement attendu : J-3, jour J et rappels de retard quotidiens selon le script V100."
+            echo "- Consulter les logs de l'étape de traitement pour le résultat réel de l'envoi FCM."
           } >> "$GITHUB_STEP_SUMMARY"
