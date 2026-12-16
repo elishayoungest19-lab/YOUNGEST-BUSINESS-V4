@@ -1,4 +1,4 @@
-aa name: YOUNGEST'S BUSINESS V100 - Build APK and deploy Firebase
+name: YOUNGEST'S BUSINESS V100 - Build APK and deploy Firebase
 
 on:
   workflow_dispatch:
