@@ -1,11 +1,15 @@
-name: YOUNGEST'S BUSINESS V100 - Build APK and deploy Firebase
+name: YOUNGEST'S BUSINESS V100 — Sync, prêts et rappels push
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip'
+      - 'app/**'
+      - 'functions/**'
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'web-admin/**'
       - '.github/workflows/youngest-business-v100.yml'
 
 permissions:
@@ -18,19 +22,9 @@ concurrency:
 jobs:
   build-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extract V100 source archive
-        run: |
-          set -euo pipefail
-          test -s YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip
-          mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip -d "$RUNNER_TEMP/yb-v100"
-          echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/functions/index.js"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/app/build.gradle"
 
       - uses: actions/setup-java@v4
         with:
@@ -51,11 +45,11 @@ jobs:
       - name: Verify V100 sources
         run: |
           set -euo pipefail
-          cd "$SOURCE_DIR"
           node --check functions/index.js
           node --check web-admin/app.js
-          grep -Fq '.whereEqualTo("requesterUid", clientUid)' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
-          grep -Fq 'batch.commit().addOnSuccessListener(v->' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
+          grep -Fq '.whereEqualTo("clientId", clientUid)' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
+          grep -Fq 'batch.commit().addOnSuccessListener' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
+          grep -Fq '.addOnSuccessListener(saveResult->{' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
           grep -Fq 'whereEqualTo("requesterUid",ownerUid)' app/src/main/java/com/aistudio/youngestbiz/mbkz/MainActivity.java
           grep -Fq 'days === 3 || days === 0 || days < 0' functions/index.js
           grep -Eq 'versionCode[[:space:]]+100' app/build.gradle
@@ -81,14 +75,12 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build signed V100 APK
-        run: |
-          cd "$SOURCE_DIR"
-          gradle --no-daemon clean :app:assembleRelease --stacktrace
+        run: gradle --no-daemon clean :app:assembleRelease --stacktrace
 
       - name: Verify APK
         run: |
           set -euo pipefail
-          APK="$SOURCE_DIR/app/build/outputs/apk/release/app-release.apk"
+          APK="app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -Fq "versionCode='100'"
@@ -96,24 +88,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: YOUNGEST-BUSINESS-V100-APK
-          path: ${{ env.SOURCE_DIR }}/app/build/outputs/apk/release/app-release.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
   deploy-firebase:
     needs: build-android
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extract V100 source archive
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/yb-v100"
-          unzip -q YOUNGEST-BUSINESS-V100-SOURCE-FINAL.zip -d "$RUNNER_TEMP/yb-v100"
-          echo "SOURCE_DIR=$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL" >> "$GITHUB_ENV"
-          test -f "$RUNNER_TEMP/yb-v100/YOUNGEST-BUSINESS-V100-SOURCE-FINAL/firebase.json"
 
       - uses: actions/setup-node@v4
         with:
@@ -122,7 +106,7 @@ jobs:
       - name: Install Firebase CLI and Functions dependencies
         run: |
           npm install --global firebase-tools
-          npm --prefix "$SOURCE_DIR/functions" install --no-audit --no-fund
+          npm --prefix functions install --no-audit --no-fund
 
       - name: Authenticate Firebase
         env:
@@ -134,7 +118,5 @@ jobs:
           chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
 
-      - name: Deploy V100 Hosting, Firestore rules and due reminders
-        run: |
-          cd "$SOURCE_DIR"
-          firebase deploy --only hosting,firestore:rules,functions:processLoanDueRemindersV46 --project youngestsbusiness --non-interactive
+      - name: Deploy Web Admin, Firestore rules and scheduled push function
+        run: firebase deploy --only hosting,firestore:rules,functions:processLoanDueRemindersV46 --project youngestsbusiness --non-interactive
