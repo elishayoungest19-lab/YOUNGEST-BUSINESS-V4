@@ -1,0 +1,129 @@
+name: YOUNGEST'S BUSINESS V101 - Dashboard Web Admin (Firebase Spark)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'YOUNGEST-BUSINESS-V101-DASHBOARD-LIGHT-SOURCE.zip'
+      - '.github/workflows/youngest-business-v101-dashboard.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youngest-business-v101-dashboard-hosting
+  cancel-in-progress: false
+
+jobs:
+  deploy-dashboard:
+    name: Validate and deploy V101 Dashboard to Firebase Hosting
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate and extract V101 source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V101-DASHBOARD-LIGHT-SOURCE.zip"
+          if [ ! -s "$ZIP" ]; then
+            echo "::error::Archive YOUNGEST-BUSINESS-V101-DASHBOARD-LIGHT-SOURCE.zip introuvable à la racine du dépôt."
+            echo "Vérifiez le nom exact et l'emplacement du ZIP V101 dans le dépôt."
+            exit 1
+          fi
+
+          unzip -t "$ZIP"
+          DEST="$RUNNER_TEMP/youngest-business-v101"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+
+          ROOT=""
+          while IFS= read -r candidate; do
+            DIR="$(dirname "$candidate")"
+            if [ -s "$DIR/firebase.json" ] \
+              && [ -s "$DIR/.firebaserc" ] \
+              && [ -s "$DIR/web-admin/index.html" ] \
+              && [ -s "$DIR/web-admin/app.js" ]; then
+              ROOT="$DIR"
+              break
+            fi
+          done < <(find "$DEST" -type f -path '*/web-admin/index.html' -print)
+
+          if [ -z "$ROOT" ]; then
+            echo "::error::Structure V101 invalide : firebase.json, .firebaserc, web-admin/index.html ou web-admin/app.js manquant."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+          echo "V101 Dashboard source found at: $ROOT"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate V101 Dashboard and Firebase configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check "$PROJECT_DIR/web-admin/app.js"
+
+          node - "$PROJECT_DIR" <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const root = process.argv[2];
+          const firebase = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8'));
+          const rc = JSON.parse(fs.readFileSync(path.join(root, '.firebaserc'), 'utf8'));
+
+          if (!firebase.hosting || firebase.hosting.public !== 'web-admin') {
+            throw new Error('firebase.json doit publier le dossier web-admin.');
+          }
+          if (!rc.projects || rc.projects.default !== 'youngestsbusiness') {
+            throw new Error('.firebaserc ne cible pas le projet youngestsbusiness.');
+          }
+          if (firebase.hosting.rewrites && firebase.hosting.rewrites.some(x => x.function || x.run)) {
+            throw new Error('Hosting contient un rewrite vers un backend Cloud Functions/Cloud Run; déploiement arrêté pour rester compatible Spark.');
+          }
+          console.log('Configuration validée : Firebase Hosting / web-admin / youngestsbusiness.');
+          NODE
+
+      - name: Authenticate Firebase without enabling billing
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
+            echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant dans GitHub Actions."
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
+          chmod 600 "$RUNNER_TEMP/firebase-service-account.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      - name: Deploy V101 Dashboard Hosting only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          firebase deploy --only hosting --project youngestsbusiness --non-interactive
+
+      - name: Deployment summary
+        if: success()
+        run: |
+          {
+            echo "## YOUNGEST'S BUSINESS V101 Dashboard"
+            echo "- V101 archive extracted and validated."
+            echo "- Web Admin JavaScript syntax checked."
+            echo "- Firebase Hosting only deployed to youngestsbusiness."
+            echo "- Android APK, Firestore rules and Cloud Functions were not changed."
+            echo "- No billing activation was requested."
+          } >> "$GITHUB_STEP_SUMMARY"
