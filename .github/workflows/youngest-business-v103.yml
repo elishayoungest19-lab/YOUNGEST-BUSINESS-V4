@@ -39,10 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP="$(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \\
-            \( -name 'YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE.zip' \\
-            -o -name 'YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE-CORRIGE.zip' \\
-            \) -print -quit)"
+          ZIP="$(find "$GITHUB_WORKSPACE" -maxdepth 5 -type f -name 'YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE*.zip' -print -quit)"
           test -n "$ZIP" && test -s "$ZIP" || {
             echo "::error::ZIP V103 introuvable. Déposez à la racine le ZIP V103 normal ou corrigé."
             echo "::error::Noms acceptés : YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE.zip ou YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE-CORRIGE.zip"
