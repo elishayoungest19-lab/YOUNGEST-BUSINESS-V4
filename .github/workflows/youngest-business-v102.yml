@@ -1,0 +1,145 @@
+name: YOUNGEST'S BUSINESS V102 - Dashboard et visibilité des prêts
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'YOUNGEST-BUSINESS-V102-DASHBOARD-ET-PRETS-SOURCE.zip'
+      - '.github/workflows/youngest-business-v102.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youngest-business-v102-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-web:
+    name: Vérifier et déployer le Web Admin V102
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Installer les outils nécessaires
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+          npm install --global firebase-tools
+
+      - name: Extraire et vérifier le ZIP V102
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V102-DASHBOARD-ET-PRETS-SOURCE.zip"
+
+          test -s "$ZIP" || {
+            echo "::error::ZIP V102 introuvable dans le dépôt."
+            exit 1
+          }
+
+          unzip -t "$ZIP"
+
+          DEST="$RUNNER_TEMP/youngest-business-v102"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+
+          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+
+          test -n "$ROOT" || {
+            echo "::error::firebase.json introuvable."
+            exit 1
+          }
+
+          test -s "$ROOT/web-admin/index.html"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/web-admin/styles.css"
+          test -s "$ROOT/.firebaserc"
+
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Vérifier le JavaScript et la configuration Firebase
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          node --check web-admin/app.js
+
+          node <<'NODE'
+          const fs = require('fs');
+
+          const firebase = JSON.parse(
+            fs.readFileSync('firebase.json', 'utf8')
+          );
+
+          const rc = JSON.parse(
+            fs.readFileSync('.firebaserc', 'utf8')
+          );
+
+          if (firebase.hosting?.public !== 'web-admin') {
+            throw new Error('Le dossier Hosting doit être web-admin.');
+          }
+
+          if (rc.projects?.default !== 'youngestsbusiness') {
+            throw new Error('Projet Firebase incorrect.');
+          }
+
+          console.log('Configuration Firebase V102 validée.');
+          NODE
+
+          grep -q 'yb-business-statistics' web-admin/styles.css || {
+            echo "::error::Styles du Dashboard V102 introuvables."
+            exit 1
+          }
+
+          grep -q 'yb-statistics-grid' web-admin/app.js || {
+            echo "::error::Statistiques du Dashboard V102 introuvables."
+            exit 1
+          }
+
+          echo "Vérifications V102 réussies."
+
+      - name: Authentifier Firebase
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || {
+            echo "::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant."
+            exit 1
+          }
+
+          CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$CREDENTIALS"
+          chmod 600 "$CREDENTIALS"
+
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDENTIALS" >> "$GITHUB_ENV"
+
+      - name: Déployer le Web Admin V102 sur Firebase Hosting
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          firebase deploy \
+            --only hosting \
+            --project youngestsbusiness \
+            --non-interactive
+
+      - name: Confirmation du déploiement
+        run: |
+          echo "V102 : Dashboard et affichage mobile déployés sur Firebase Hosting."
+          echo "Aucune modification Android ni des règles Firestore."
