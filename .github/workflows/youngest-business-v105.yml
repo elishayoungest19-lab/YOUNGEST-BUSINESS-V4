@@ -58,7 +58,7 @@ jobs:
           grep -q 'V105 — Tableau des prêts compact' web-admin/styles.css
           grep -q 'v104-kpis' web-admin/styles.css
           grep -q 'sidebar #logoutBtn.logout' web-admin/styles.css
-          node -e "const f=require('./firebase.json');const r=require('./.firebaserc');if(f.hosting?.public!=='web-admin')throw Error('Hosting public inattendu');if(r.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');console.log('Configuration Firebase validée')"
+          node -e "const fs=require('node:fs');const f=JSON.parse(fs.readFileSync('firebase.json','utf8'));const r=JSON.parse(fs.readFileSync('.firebaserc','utf8'));if(f.hosting?.public!=='web-admin')throw Error('Hosting public inattendu');if(r.projects?.default!=='youngestsbusiness')throw Error('Projet Firebase inattendu');console.log('Configuration Firebase validée')"
       - name: Authentifier Firebase
         shell: bash
         env:
