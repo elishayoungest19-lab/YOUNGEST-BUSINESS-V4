@@ -1,0 +1,90 @@
+name: YOUNGEST'S BUSINESS V103 - Dashboard PC et correction des prêts mobile
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE.zip'
+      - '.github/workflows/youngest-business-v103.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youngest-business-v103-hosting
+  cancel-in-progress: false
+
+jobs:
+  deploy-web:
+    name: Vérifier et déployer le Web Admin V103
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Installer les outils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+          npm install --global firebase-tools
+
+      - name: Extraire et valider le ZIP V103
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/YOUNGEST-BUSINESS-V103-DASHBOARD-PRETS-SOURCE.zip"
+          test -s "$ZIP" || { echo '::error::ZIP V103 introuvable'; exit 1; }
+          unzip -t "$ZIP"
+          DEST="$RUNNER_TEMP/yb-v103"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          ROOT="$(find "$DEST" -type f -name firebase.json -print -quit | xargs -r dirname)"
+          test -n "$ROOT"
+          test -s "$ROOT/web-admin/index.html"
+          test -s "$ROOT/web-admin/app.js"
+          test -s "$ROOT/web-admin/styles.css"
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Vérifier le code et les styles V103
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          node --check web-admin/app.js
+          grep -q 'V103 — correction définitive du tableau des prêts' web-admin/styles.css
+          grep -q 'loan-details-whatsapp-btn' web-admin/app.js
+          grep -q 'loan-date-save-btn' web-admin/app.js
+          node <<'NODE'
+          const fs = require('fs');
+          const f = JSON.parse(fs.readFileSync('firebase.json', 'utf8'));
+          const p = JSON.parse(fs.readFileSync('.firebaserc', 'utf8'));
+          if (f.hosting?.public !== 'web-admin') throw new Error('Hosting public doit être web-admin');
+          if (p.projects?.default !== 'youngestsbusiness') throw new Error('Projet Firebase incorrect');
+          console.log('Configuration Firebase validée.');
+          NODE
+
+      - name: Authentifier Firebase
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" || { echo '::error::Secret FIREBASE_SERVICE_ACCOUNT_JSON manquant'; exit 1; }
+          FILE="$RUNNER_TEMP/firebase-service-account.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$FILE"
+          chmod 600 "$FILE"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$FILE" >> "$GITHUB_ENV"
+
+      - name: Déployer Firebase Hosting uniquement
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: firebase deploy --only hosting --project youngestsbusiness --non-interactive
+
+      - name: Résumé
+        run: echo 'V103 déployée : présentation Dashboard conservée, actions des prêts non modifiées, chevauchements CSS corrigés.'
