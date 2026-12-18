@@ -87,4 +87,4 @@ jobs:
         run: firebase deploy --only hosting --project youngestsbusiness --non-interactive
 
       - name: Résumé
-        run: echo 'V103 déployée : présentation Dashboard conservée, actions des prêts non modifiées, chevauchements CSS corrigés.'
+        run: "echo 'V103 déployée : présentation Dashboard conservée, actions des prêts non modifiées, chevauchements CSS corrigés.'"
